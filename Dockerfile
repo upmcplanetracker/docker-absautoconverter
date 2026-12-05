@@ -8,16 +8,25 @@ LABEL org.opencontainers.image.title="abs-autoconverter" \
 ENV NODE_ENV=production
 WORKDIR /app
 
+# Install production dependencies, then remove the package managers: nothing
+# runs them at runtime, and they are the usual source of image-scanner
+# findings. `rm -f`/`-rf` so a base image without one of them still builds.
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+RUN npm ci --omit=dev --ignore-scripts \
+ && npm cache clean --force \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-* /root/.npm \
+ && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
 
 COPY index.js healthcheck.js ./
 COPY src ./src
 
-# /data holds FAILURE_PERSIST_PATH / CONVERSION_LOG_PATH when mounted
+# /data holds FAILURE_PERSIST_PATH, SCAN_CACHE_PATH and CONVERSION_LOG_PATH when mounted
 RUN mkdir -p /data && chown node:node /data
 USER node
 
-HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 CMD ["node", "healthcheck.js"]
+# index.js handles SIGTERM: it waits up to 20s for a running cycle, so give
+# the container at least 30s to stop (compose stop_grace_period, Quadlet StopTimeout)
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 CMD ["node", "/app/healthcheck.js"]
 
-ENTRYPOINT ["node", "index.js"]
+ENTRYPOINT ["node", "/app/index.js"]
