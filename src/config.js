@@ -102,11 +102,16 @@ function loadConfig(env, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) 
   const bitrateKbps = bitrateSource ? null : kbps('BITRATE', bitrateRaw);
   const bitrateCapKbps = raw('BITRATE_CAP') ? kbps('BITRATE_CAP', raw('BITRATE_CAP')) : null;
 
-  const codec = raw('CODEC') || null;
-  if (codec && !/^[a-z0-9_]+$/i.test(codec)) errors.push(`CODEC must be a codec name like "aac" (got "${codec}")`);
+  const codec = raw('CODEC').toLowerCase() || null;
+  if (codec && !/^[a-z0-9_]+$/.test(codec)) errors.push(`CODEC must be a codec name like "aac" (got "${raw('CODEC')}")`);
 
   let convertSingleFiles = bool('CONVERT_SINGLE_FILES');
-  if (convertSingleFiles && bitrateSource && bitrateCapKbps == null) {
+  if (convertSingleFiles && codec === 'copy') {
+    // A stream copy keeps the source bitrate, so the re-encode could never
+    // reach the target and every attempt would count as a failure
+    convertSingleFiles = false;
+    warnings.push('CONVERT_SINGLE_FILES has no effect with CODEC=copy (a stream copy keeps the source bitrate), disabling');
+  } else if (convertSingleFiles && bitrateSource && bitrateCapKbps == null) {
     convertSingleFiles = false;
     warnings.push('CONVERT_SINGLE_FILES has no effect with BITRATE=source and no BITRATE_CAP, disabling');
   }

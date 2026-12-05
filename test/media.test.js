@@ -107,3 +107,22 @@ test('alreadyEncoded', () => {
   assert.equal(media.alreadyEncoded(null, 128), true); // CONVERT_NON_M4B only: any earlier encode counts
   assert.equal(media.alreadyEncoded(64, '64'), false); // malformed entry is ignored
 });
+
+test('singleFileDecision ignores an encoded record when the file is not m4b', () => {
+  const config = cfg({ convertSingleFiles: true, convertNonM4b: true, bitrateCapKbps: 64 });
+  const mp3 = media.singleFileDecision(config, { path: '/x/a.mp3', bitrateKbps: 128 }, 64);
+  assert.equal(mp3.encodedRecordStale, true);
+  assert.equal(mp3.alreadyEncoded, false);
+  assert.equal(mp3.convert, true);
+  // An m4b, or a file whose path is unknown, keeps the guard
+  assert.equal(media.singleFileDecision(config, { path: '/x/a.m4b', bitrateKbps: 128 }, 64).convert, false);
+  assert.equal(media.singleFileDecision(config, { path: null, bitrateKbps: 128 }, 64).convert, false);
+  assert.equal(media.singleFileDecision(config, { path: null, bitrateKbps: 128 }, 64).encodedRecordStale, false);
+});
+
+test('evaluateEncodeOutcome: CODEC=copy needs one m4b, not a bitrate', () => {
+  const pending = { singleFile: true, requestedKbps: 64, codec: 'copy' };
+  assert.deepEqual(media.evaluateEncodeOutcome(pending, [{ path: '/x/a.m4b', bitrateKbps: 128 }]), { succeeded: true, bitrateMatched: null });
+  assert.equal(media.evaluateEncodeOutcome(pending, [{ path: '/x/a.mp3', bitrateKbps: 128 }]).succeeded, false);
+  assert.equal(media.evaluateEncodeOutcome({ ...pending, codec: 'aac' }, [{ path: '/x/a.m4b', bitrateKbps: 128 }]).succeeded, false);
+});

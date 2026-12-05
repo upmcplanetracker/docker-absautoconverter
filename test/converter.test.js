@@ -2,10 +2,10 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Converter, describeSourceBitrate, progressBar } = require('../src/converter');
+const { Converter, describeSourceBitrate, progressBar, MAX_PAGES } = require('../src/converter');
 const { FailureTracker } = require('../src/failures');
 const { PAGE_SIZE } = require('../src/abs-client');
-const { ScanCache, SINGLE_FILE, SKIPPED_M4B, ENCODED } = require('../src/scan-cache');
+const { ScanCache, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES } = require('../src/scan-cache');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -25,7 +25,7 @@ function fakeClient({ multi = [], single = [], details = {}, tasks } = {}) {
     async listItems(libraryId, kind, page) {
       calls.list.push({ libraryId, kind, page });
       const all = kind === 'multi' ? multi : single;
-      return all.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+      return { items: all.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE), hasMore: (page + 1) * PAGE_SIZE < all.length };
     },
     async getItemDetails(id) {
       if (!details[id]) throw new Error('not found');
@@ -114,7 +114,7 @@ test('successful outcome clears pending and failures; bitrate uses min(source, c
   await converter.runCycle();
   assert.equal(client.calls.encode[0].kbps, 48);
   // After a successful merge ABS no longer lists the book as multi-file
-  client.listItems = async () => [];
+  client.listItems = async () => ({ items: [], hasMore: false });
   client.getItemDetails = async () => ({ updatedAt: 2, metadata: {}, files: [{ path: '/lib/x/a.m4b', codec: 'aac', bitrateKbps: 48, metaTags: {} }] });
   await converter.runCycle();
   assert.equal(converter.pending.has('a'), false);
@@ -215,7 +215,7 @@ test('a completed conversion forgets the cached single-file entry', async () => 
   const { converter } = setup({ multi: [item('a')], details: { a: mp3s(2) } });
   converter.scanCache.set(SINGLE_FILE, 'a', 1);
   await converter.runCycle();
-  converter.client.listItems = async () => [];
+  converter.client.listItems = async () => ({ items: [], hasMore: false });
   converter.client.getItemDetails = async () => ({ updatedAt: 2, metadata: {}, files: [{ path: '/x/a.m4b', codec: 'aac', bitrateKbps: 64, metaTags: {} }] });
   await converter.runCycle();
   assert.equal(converter.scanCache.get(SINGLE_FILE, 'a'), undefined);
@@ -238,7 +238,7 @@ test('a book is not re-encoded when Audiobookshelf keeps reporting a stale bitra
   client.getItemDetails = async () => ({ updatedAt: 2, metadata: {}, files: [{ path: '/x/a.m4b', codec: 'aac', bitrateKbps: 65, metaTags: {} }] });
   await converter.runCycle();
   client.getItemDetails = async () => staleSingle(3);
-  client.listItems = async (libraryId, kind) => (kind === 'single' ? [{ ...item('s'), updatedAt: 3 }] : []);
+  client.listItems = async (libraryId, kind) => ({ items: kind === 'single' ? [{ ...item('s'), updatedAt: 3 }] : [], hasMore: false });
   await converter.runCycle();
   await converter.runCycle();
 
@@ -246,16 +246,83 @@ test('a book is not re-encoded when Audiobookshelf keeps reporting a stale bitra
   assert.match(logs.join('\n'), /already encoded at 64k by this converter/);
 });
 
-test('the encoded record survives a restart that loses the pending outcome', async () => {
+const encodedM4b = (updatedAt) => ({
+  updatedAt, metadata: {}, files: [{ path: '/x/a.m4b', codec: 'aac', bitrateKbps: 65, reportedKbps: 65, sizeBytes: 100, metaTags: {} }],
+});
+
+test('a pending encode survives a restart and its success is still logged', async () => {
   const opts = { path: cacheFile(), fingerprint: 'f1' };
   const first = setup({ single: [item('s')], details: { s: staleSingle(1) } }, capConfig, opts);
   await first.converter.runCycle();
   assert.equal(first.client.calls.encode.length, 1);
+  assert.equal(first.converter.scanCache.get(PENDING_ENCODES, 's').requestedKbps, 64);
 
-  // Container restarts before the outcome is checked; ABS still says 126k
-  const second = setup({ single: [{ ...item('s'), updatedAt: 2 }], details: { s: staleSingle(2) } }, capConfig, opts);
+  // Container restarts before the outcome is checked; the encode landed
+  const second = setup({ single: [{ ...item('s'), updatedAt: 2 }], details: { s: encodedM4b(2) } }, capConfig, opts);
+  assert.match(second.logs.join('\n'), /Resuming outcome checks for 1 encode\(s\)/);
+  assert.ok(second.converter.pending.has('s'));
   await second.converter.runCycle();
   assert.equal(second.client.calls.encode.length, 0);
+  assert.match(second.logs.join('\n'), /Conversion completed: Book s/);
+  assert.equal(second.converter.scanCache.get(PENDING_ENCODES, 's'), undefined);
+
+  // ...and the cleared entry is gone from disk too
+  const third = setup({ single: [] }, capConfig, opts);
+  assert.equal(third.converter.pending.size, 0);
+});
+
+test('a restored encode that is still running is waited for', async () => {
+  const opts = { path: cacheFile(), fingerprint: 'f1' };
+  const first = setup({ single: [item('s')], details: { s: staleSingle(1) } }, capConfig, opts);
+  await first.converter.runCycle();
+
+  const running = { activeCount: 1, activeItemIds: new Set(['s']), embedBusyItemIds: new Set() };
+  const second = setup({ single: [item('s')], details: { s: staleSingle(1) }, tasks: running }, capConfig, opts);
+  await second.converter.runCycle();
+  assert.equal(second.client.calls.scan.length, 0);
+  assert.ok(second.converter.pending.has('s'));
+  assert.equal(second.client.calls.encode.length, 0);
+});
+
+test('a restart followed by a failed encode retries the book instead of trusting the record', async () => {
+  const opts = { path: cacheFile(), fingerprint: 'f1' };
+  const mp3 = (updatedAt) => ({ updatedAt, metadata: {}, files: [{ path: '/x/a.mp3', codec: 'mp3', bitrateKbps: 128, metaTags: {} }] });
+  const first = setup({ single: [item('s')], details: { s: mp3(1) } }, capConfig, opts);
+  await first.converter.runCycle();
+  assert.equal(first.client.calls.encode.length, 1);
+
+  // Restart; ABS lost the encode, the book is still the original mp3
+  const second = setup({ single: [{ ...item('s'), updatedAt: 2 }], details: { s: mp3(2) } }, capConfig, opts);
+  await second.converter.runCycle();
+  assert.equal(second.failures.entries.get('s').count, 1);
+  assert.deepEqual(second.client.calls.encode, [{ id: 's', kbps: 64, codec: null }]);
+});
+
+test('an encoded record for a file that is not m4b is ignored (no pending entry to resolve it)', async () => {
+  const opts = { path: cacheFile(), fingerprint: 'f1' };
+  fs.writeFileSync(opts.path, JSON.stringify({ version: 1, fingerprint: 'f1', encoded: { s: 64 } }));
+  const mp3 = { updatedAt: 1, metadata: {}, files: [{ path: '/x/a.mp3', codec: 'mp3', bitrateKbps: 128, metaTags: {} }] };
+  const { converter, client, logs } = setup({ single: [item('s')], details: { s: mp3 } }, capConfig, opts);
+  await converter.runCycle();
+  assert.match(logs.join('\n'), /Ignoring the record that "Book s" was encoded at 64k: it is still \/x\/a\.mp3/);
+  assert.deepEqual(client.calls.encode, [{ id: 's', kbps: 64, codec: null }]);
+});
+
+test('malformed pending entries in the cache file are dropped', () => {
+  const opts = { path: cacheFile(), fingerprint: 'f1' };
+  fs.writeFileSync(opts.path, JSON.stringify({ version: 1, fingerprint: 'f1', pendingEncodes: { a: { title: 'x' }, b: 5, c: { title: 'C', libraryId: 'lib', startedAt: '2026-01-01T00:00:00.000Z', requestedKbps: 64 } } }));
+  const { converter } = setup({}, capConfig, opts);
+  assert.deepEqual([...converter.pending.keys()], ['c']);
+  assert.equal(converter.scanCache.get(PENDING_ENCODES, 'a'), undefined);
+});
+
+test('the skip reason does not claim "within target" for a book above target', async () => {
+  const { converter, logs } = setup({ single: [item('s')], details: { s: staleSingle(1) } }, capConfig);
+  converter.scanCache.set(ENCODED, 's', 64);
+  await converter.runCycle();
+  const line = logs.find((l) => l.includes('Single-file skip: Book s'));
+  assert.match(line, /already encoded at 64k by this converter/);
+  assert.doesNotMatch(line, /within target/);
 });
 
 test('a failed encode clears the record so the book is retried', async () => {
@@ -269,7 +336,7 @@ test('a failed encode clears the record so the book is retried', async () => {
   const originalDelete = converter.scanCache.delete.bind(converter.scanCache);
   converter.scanCache.delete = (ns, id) => { deleted.push([ns, id]); originalDelete(ns, id); };
   await converter.runCycle();
-  assert.deepEqual(deleted, [[ENCODED, 's']]);
+  assert.deepEqual(deleted.filter(([ns]) => ns === ENCODED), [[ENCODED, 's']]);
   assert.equal(failures.entries.get('s').count, 1);
   assert.equal(client.calls.encode.length, 2);
   assert.equal(converter.scanCache.get(ENCODED, 's'), 64); // re-recorded by the retry
@@ -308,7 +375,7 @@ test('single-file summaries are reported per library', async () => {
   const done = (id) => [id, { updatedAt: 1, metadata: {}, files: [{ path: `/x/${id}.m4b`, codec: 'aac', bitrateKbps: 64, metaTags: {} }] }];
   const { converter, client, logs } = setup({ details: Object.fromEntries([done('a'), done('b')]) }, { libraryIds: ['L1', 'L2'], convertSingleFiles: true });
   client.libraries = [{ id: 'L1', name: 'One' }, { id: 'L2', name: 'Two' }];
-  client.listItems = async (libraryId, kind, page) => (kind === 'single' && page === 0 ? [item(libraryId === 'L1' ? 'a' : 'b')] : []);
+  client.listItems = async (libraryId, kind, page) => ({ items: kind === 'single' && page === 0 ? [item(libraryId === 'L1' ? 'a' : 'b')] : [], hasMore: false });
   await converter.runCycle();
   const text = logs.join('\n');
   assert.match(text, /\[One L1\] Single-file scan: checked 1 book/);
@@ -348,7 +415,7 @@ test('the encode outcome check rescans the item first, and survives a rescan err
   const second = setup({ multi: [item('m')], details: { m: mp3s(2) } });
   await second.converter.runCycle();
   second.client.scanError = new Error('cannot rescan library-root item');
-  second.client.listItems = async () => [];
+  second.client.listItems = async () => ({ items: [], hasMore: false });
   second.client.getItemDetails = async () => ({ updatedAt: 2, metadata: {}, files: [{ path: '/x/m.m4b', codec: 'aac', bitrateKbps: 64, metaTags: {} }] });
   await second.converter.runCycle();
   assert.equal(second.converter.pending.has('m'), false);
@@ -375,7 +442,7 @@ test('task_finished logs the completion right away, four lines per book in total
   assert.equal(converter.pending.has('s'), false);
 
   // The next cycle doesn't report it again
-  client.listItems = async () => [];
+  client.listItems = async () => ({ items: [], hasMore: false });
   await converter.runCycle();
   assert.equal(logs.filter((l) => /Conversion completed/.test(l)).length, 1);
 });
@@ -383,7 +450,7 @@ test('task_finished logs the completion right away, four lines per book in total
 test('a cycle overlapping task_finished checks the outcome once', async () => {
   const { converter, client, logs } = setup({ multi: [item('a')], details: { a: mp3s(2) } });
   await converter.runCycle();
-  client.listItems = async () => [];
+  client.listItems = async () => ({ items: [], hasMore: false });
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   client.getItemDetails = async () => { await gate; return encodedDetails(); };
@@ -434,7 +501,7 @@ test('task_finished logs a metadata embed as done right away', async () => {
   assert.equal(batchDone, true);
 
   // The next cycle neither reports nor re-checks it
-  client.listItems = async () => [];
+  client.listItems = async () => ({ items: [], hasMore: false });
   await converter.runCycle();
   assert.equal(logs.filter((l) => /Metadata embedded/.test(l)).length, 1);
   assert.deepEqual(client.calls.scan, ['e']);
@@ -454,7 +521,7 @@ test('a failed embed reported by task_finished is logged and counted', async () 
 test('a cycle overlapping an embed task_finished checks it once', async () => {
   const { converter, client, logs } = setup({ single: [item('e')], details: { e: untaggedM4b() } }, { embedMetadata: true });
   await converter.runCycle();
-  client.listItems = async () => [];
+  client.listItems = async () => ({ items: [], hasMore: false });
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   client.getItemDetails = async () => { await gate; return untaggedM4b('New'); };
@@ -544,7 +611,7 @@ test('one summary line once the last pending job of a batch finishes', async () 
   assert.equal(logs.at(-1), 'All work finished: 2 converted (400.0 MB -> 200.0 MB, 50% smaller), 1 metadata embed(s), 0 failed');
 
   // Nothing new to do: an idle cycle logs no second summary
-  client.listItems = async () => [];
+  client.listItems = async () => ({ items: [], hasMore: false });
   await converter.runCycle();
   assert.equal(logs.filter((l) => /All work finished/.test(l)).length, 1);
 });
@@ -553,7 +620,7 @@ test('a batch resolved by the cycle is summarised at the end of that cycle; fail
   const { converter, client, logs } = setup({ multi: [item('a')], details: { a: mp3s(2) } });
   await converter.runCycle();
   // Still two files: the encode failed
-  client.listItems = async () => [];
+  client.listItems = async () => ({ items: [], hasMore: false });
   await converter.runCycle();
   const summaryAt = logs.findIndex((l) => /All work finished/.test(l));
   assert.equal(logs[summaryAt], 'All work finished: 1 failed');
@@ -570,4 +637,44 @@ test('one conversion without sizes drops the size total from the summary', async
   await converter.handleTaskFinished('a', {});
   await converter.handleTaskFinished('s', {});
   assert.equal(logs.at(-1), 'All work finished: 2 converted, 0 failed');
+});
+
+test('one untitled book does not hide later pages', async () => {
+  // AbsClient drops untitled results, so a page can be short while more follow
+  const { converter, client } = setup({}, { maxParallelConversions: 5 });
+  const page0 = Array.from({ length: PAGE_SIZE - 1 }, (_, i) => item(`a${i}`));
+  client.listItems = async (libraryId, kind, page) => ({
+    items: kind === 'multi' ? (page === 0 ? page0 : [item('b0')]) : [],
+    hasMore: kind === 'multi' && page === 0,
+  });
+  for (const it of page0) converter.failures.entries.set(it.id, { title: it.title, count: 99, metadataKey: it.metadataKey });
+  client.getItemDetails = async () => mp3s(3);
+  await converter.runCycle();
+  assert.deepEqual(client.calls.encode.map((c) => c.id), ['b0']);
+});
+
+test('paging stops at MAX_PAGES if Audiobookshelf always says there is more', async () => {
+  const { converter, client, logs } = setup({}, { maxParallelConversions: 1 });
+  let calls = 0;
+  client.listItems = async (libraryId, kind) => {
+    if (kind === 'multi') calls++;
+    return { items: kind === 'multi' ? [item('blocked')] : [], hasMore: kind === 'multi' };
+  };
+  converter.failures.entries.set('blocked', { title: 'x', count: 99, metadataKey: 'k-blocked' });
+  await converter.runCycle();
+  assert.equal(calls, MAX_PAGES);
+  assert.match(logs.join('\n'), /stopped after 1000 pages of multi-file items/);
+});
+
+test('CODEC=copy: a single m4b is success whatever its bitrate, and log lines say stream copy', async () => {
+  const mp3 = { updatedAt: 1, metadata: {}, files: [{ path: '/x/a.mp3', codec: 'mp3', bitrateKbps: 128, metaTags: {} }] };
+  const { converter, client, logs, failures } = setup({ single: [item('s')], details: { s: mp3 } }, { convertNonM4b: true, codec: 'copy' });
+  await converter.runCycle();
+  assert.deepEqual(client.calls.encode, [{ id: 's', kbps: 64, codec: 'copy' }]);
+  assert.match(logs.join('\n'), /-> m4b \(stream copy\)/);
+  client.getItemDetails = async () => ({ updatedAt: 2, metadata: {}, files: [{ path: '/x/a.m4b', codec: 'mp3', bitrateKbps: 128, metaTags: {} }] });
+  await converter.runCycle();
+  assert.match(logs.join('\n'), /Conversion completed: Book s/);
+  assert.doesNotMatch(logs.join('\n'), /WARNING: .* was encoded at/);
+  assert.equal(failures.entries.size, 0);
 });

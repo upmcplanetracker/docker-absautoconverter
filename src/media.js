@@ -138,21 +138,28 @@ function alreadyEncoded(targetKbps, encodedKbps) {
 
 /**
  * Decide what to do with a single-file book.
+ *
  * A book this converter already encoded at or below target is never
- * converted again, whatever bitrate Audiobookshelf reports for it.
+ * converted again, whatever bitrate Audiobookshelf reports for it. The one
+ * exception: the encoder always writes an m4b, so a record for a file that
+ * is (known to be) something else is stale — the encode never landed, e.g.
+ * it failed while the converter was restarting — and is ignored.
  * @param {object} config
  * @param {{ path: string | null, bitrateKbps: number | null }} file
  * @param {number | null} [encodedKbps] kbps recorded when this converter encoded the book
- * @returns {{ convert: boolean, isM4b: boolean, targetKbps: number | null, alreadyEncoded: boolean }}
+ * @returns {{ convert: boolean, isM4b: boolean, targetKbps: number | null, aboveTarget: boolean, alreadyEncoded: boolean, encodedRecordStale: boolean }}
  */
 function singleFileDecision(config, file, encodedKbps = null) {
   const targetKbps = singleFileTargetKbps(config);
   const sourceKbps = file.bitrateKbps || 0;
   const isM4b = isM4bPath(file.path);
-  const done = alreadyEncoded(targetKbps, encodedKbps);
+  const recorded = alreadyEncoded(targetKbps, encodedKbps);
+  const encodedRecordStale = recorded && file.path != null && !isM4b;
+  const done = recorded && !encodedRecordStale;
+  const aboveTarget = !!(targetKbps && sourceKbps > targetKbps * SINGLE_FILE_TOLERANCE);
   const wantsFormat = config.convertNonM4b && !isM4b;
-  const wantsBitrate = !!(config.convertSingleFiles && targetKbps && sourceKbps > targetKbps * SINGLE_FILE_TOLERANCE);
-  return { convert: !done && (wantsFormat || wantsBitrate), isM4b, targetKbps, alreadyEncoded: done };
+  const wantsBitrate = !!config.convertSingleFiles && aboveTarget;
+  return { convert: !done && (wantsFormat || wantsBitrate), isM4b, targetKbps, aboveTarget, alreadyEncoded: done, encodedRecordStale };
 }
 
 // Mirrors getFFMetadataObject() in Audiobookshelf: the tags ABS writes when
@@ -202,19 +209,21 @@ function getMetadataDifferences(metadata, metaTags) {
  * Evaluate an encode once its task is no longer active.
  * ABS drops finished tasks from /api/tasks, so success is read from the
  * item's files: multi-file → exactly one file now; single-file → one m4b at
- * or below the requested bitrate (+10%).
- * @param {{ singleFile?: boolean, requestedKbps: number }} pending
+ * or below the requested bitrate (+10%). With CODEC=copy the bitrate is not
+ * applied, so one m4b is enough and no bitrate is compared.
+ * @param {{ singleFile?: boolean, requestedKbps: number, codec?: string | null }} pending
  * @param {Array<{ path: string | null, bitrateKbps: number | null }>} files
  * @returns {{ succeeded: boolean, bitrateMatched: boolean | null }}
  */
 function evaluateEncodeOutcome(pending, files) {
+  const copy = pending.codec === 'copy';
   let succeeded;
   if (pending.singleFile) {
     const actual = (files[0] && files[0].bitrateKbps) || 0;
     const path = (files[0] && files[0].path) || '';
     const isM4b = path === '' || isM4bPath(path);
-    succeeded = files.length === 1 && isM4b && pending.requestedKbps > 0 && actual > 0
-      && actual <= pending.requestedKbps * SINGLE_FILE_TOLERANCE;
+    const bitrateOk = copy || (pending.requestedKbps > 0 && actual > 0 && actual <= pending.requestedKbps * SINGLE_FILE_TOLERANCE);
+    succeeded = files.length === 1 && isM4b && bitrateOk;
   } else {
     succeeded = files.length === 1;
   }
@@ -222,7 +231,7 @@ function evaluateEncodeOutcome(pending, files) {
   // Encoders never hit the target exactly: allow 10% (at least 8 kbps)
   let bitrateMatched = null;
   const actualKbps = sourceKbpsOf(files);
-  if (succeeded && pending.requestedKbps && actualKbps) {
+  if (succeeded && !copy && pending.requestedKbps && actualKbps) {
     bitrateMatched = Math.abs(actualKbps - pending.requestedKbps) <= Math.max(pending.requestedKbps * 0.1, 8);
   }
   return { succeeded, bitrateMatched };

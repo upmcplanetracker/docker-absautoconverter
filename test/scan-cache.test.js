@@ -115,3 +115,24 @@ test('files from before the encoded namespace load cleanly', () => {
   assert.equal(cache.get(SINGLE_FILE, 'a'), 1);
   assert.equal(cache.get(ENCODED, 'a'), undefined);
 });
+
+test('pending encodes round-trip as objects and survive a settings change', () => {
+  const { PENDING_ENCODES } = require('../src/scan-cache');
+  const file = tmpFile();
+  const cache = make(file);
+  const entry = { title: 'A', libraryId: 'lib', startedAt: '2026-12-04T00:00:00.000Z', requestedKbps: 64, before: { fileCount: 2 } };
+  cache.set(PENDING_ENCODES, 'a', entry);
+  cache.flush();
+
+  const reloaded = make(file, 'other-settings');
+  reloaded.load();
+  assert.deepEqual(reloaded.get(PENDING_ENCODES, 'a'), entry);
+  assert.deepEqual(reloaded.entries(PENDING_ENCODES), [['a', entry]]);
+
+  // Objects are only accepted in the object-valued namespace, and vice versa
+  fs.writeFileSync(file, JSON.stringify({ version: 1, fingerprint: 'f1', singleFile: { x: { a: 1 } }, pendingEncodes: { y: 5, z: [1] } }));
+  const strict = make(file);
+  strict.load();
+  assert.equal(strict.get(SINGLE_FILE, 'x'), undefined);
+  assert.deepEqual(strict.entries(PENDING_ENCODES), []);
+});
