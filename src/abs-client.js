@@ -92,17 +92,24 @@ class AbsClient {
 
   /**
    * One page of library items filtered by track count.
+   *
+   * Results without an id or title are dropped, so `items` can be shorter
+   * than a full page while more pages follow. `hasMore` is therefore decided
+   * from the raw result count and ABS's `total`, never from `items.length`.
    * @param {string} libraryId
    * @param {'single' | 'multi'} tracks
    * @param {number} page zero-based
-   * @returns {Promise<Array<{ id: string, title: string, updatedAt: number | null, isFile: boolean, metadataKey: string }>>}
+   * @returns {Promise<{ items: Array<{ id: string, title: string, updatedAt: number | null, isFile: boolean, metadataKey: string }>, hasMore: boolean }>}
    */
   async listItems(libraryId, tracks, page) {
     const { data } = await this.http.get(`/api/libraries/${encodeURIComponent(libraryId)}/items`, {
       params: { limit: PAGE_SIZE, page, filter: tracksFilter(tracks) },
     });
     const results = (data && Array.isArray(data.results)) ? data.results : [];
-    return results
+    const total = data && typeof data.total === 'number' ? data.total : null;
+    const fullPage = results.length >= PAGE_SIZE;
+    const hasMore = fullPage && (total == null || (page + 1) * PAGE_SIZE < total);
+    const items = results
       .filter((r) => r && r.id && r.media && r.media.metadata && r.media.metadata.title)
       .map((r) => ({
         id: r.id,
@@ -111,6 +118,7 @@ class AbsClient {
         isFile: !!r.isFile,
         metadataKey: metadataKey(r.media.metadata),
       }));
+    return { items, hasMore };
   }
 
   /**

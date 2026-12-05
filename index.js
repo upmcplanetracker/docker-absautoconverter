@@ -1,6 +1,5 @@
 'use strict';
 
-const fs = require('fs');
 const cron = require('node-cron');
 const { loadConfig, describeConfig, ConfigError } = require('./src/config');
 const { AbsClient } = require('./src/abs-client');
@@ -9,6 +8,7 @@ const { ScanCache, scanFingerprint } = require('./src/scan-cache');
 const { ProgressFeed } = require('./src/progress-feed');
 const { Converter } = require('./src/converter');
 const { log, formatTimestamp, describeError } = require('./src/log');
+const { saveJsonAtomic } = require('./src/persist');
 
 const HEARTBEAT_INTERVAL_MS = 30 * 1000;
 const SHUTDOWN_GRACE_MS = 20 * 1000;
@@ -83,19 +83,15 @@ function runCycle(reason) {
 
 /**
  * Heartbeat for healthcheck.js: proves the event loop is alive and exposes
- * how long the current cycle has been running.
+ * how long the current cycle has been running. Written atomically (temp file
+ * + rename), so the health check never reads a half-written file.
  */
 function writeHeartbeat() {
-  const data = {
+  saveJsonAtomic(config.healthFile, {
     ts: Date.now(),
     cycleStartedAt: cycleStartedAt ? cycleStartedAt.getTime() : null,
     maxCycleMs: config.healthMaxCycleMinutes * 60 * 1000,
-  };
-  try {
-    fs.writeFileSync(config.healthFile, JSON.stringify(data), 'utf8');
-  } catch (error) {
-    log(`Warning: failed to write health file ${config.healthFile}: ${error.message}`);
-  }
+  }, log, 'health file');
 }
 
 writeHeartbeat();

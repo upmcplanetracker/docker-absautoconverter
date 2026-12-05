@@ -12,12 +12,21 @@ const SKIPPED_M4B = 'skippedM4b';
  * re-encoding a book because Audiobookshelf reports a stale source bitrate.
  */
 const ENCODED = 'encoded';
-const NAMESPACES = [SINGLE_FILE, SKIPPED_M4B, ENCODED];
+/**
+ * Encodes started but not yet judged → the converter's pending entry. Lets a
+ * restart in the middle of an encode still check its outcome instead of
+ * trusting the `encoded` record blindly.
+ */
+const PENDING_ENCODES = 'pendingEncodes';
+const NAMESPACES = [SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES];
 /**
  * Namespaces still valid after a settings change: each `encoded` entry carries
- * the kbps it was encoded at, and the guard compares that with the current target.
+ * the kbps it was encoded at, and the guard compares that with the current
+ * target; a pending encode is a fact about Audiobookshelf, not about settings.
  */
-const SETTINGS_INDEPENDENT = [ENCODED];
+const SETTINGS_INDEPENDENT = [ENCODED, PENDING_ENCODES];
+/** Namespaces whose values are plain objects; the others hold a number or string */
+const OBJECT_VALUED = [PENDING_ENCODES];
 
 const FILE_VERSION = 1;
 
@@ -55,7 +64,11 @@ function scanFingerprint(config) {
  *
  * File layout:
  *   { "version": 1, "fingerprint": "<hex>", "singleFile": { id: updatedAt },
- *     "skippedM4b": { id: updatedAt }, "encoded": { id: kbps } }
+ *     "skippedM4b": { id: updatedAt }, "encoded": { id: kbps },
+ *     "pendingEncodes": { id: { title, startedAt, requestedKbps, ... } } }
+ *
+ * Objects are compared by identity in set(), so setting an object always
+ * marks the cache dirty; callers store a fresh copy, never a live object.
  */
 class ScanCache {
   /**
@@ -92,8 +105,8 @@ class ScanCache {
     for (const ns of namespaces) {
       const entries = data[ns];
       if (!entries || typeof entries !== 'object') continue;
-      for (const [itemId, updatedAt] of Object.entries(entries)) {
-        if (typeof updatedAt === 'number' || typeof updatedAt === 'string') this.maps[ns].set(itemId, updatedAt);
+      for (const [itemId, value] of Object.entries(entries)) {
+        if (isValidValue(ns, value)) this.maps[ns].set(itemId, value);
       }
     }
     const counts = NAMESPACES.map((ns) => `${this.maps[ns].size} ${ns}`).join(', ');
@@ -111,9 +124,9 @@ class ScanCache {
   }
 
   /**
-   * @param {string} ns SINGLE_FILE, SKIPPED_M4B or ENCODED
+   * @param {string} ns SINGLE_FILE, SKIPPED_M4B, ENCODED or PENDING_ENCODES
    * @param {string} itemId
-   * @returns {number | string | undefined}
+   * @returns {number | string | object | undefined}
    */
   get(ns, itemId) {
     return this.maps[ns].get(itemId);
@@ -121,20 +134,30 @@ class ScanCache {
 
   /**
    * Remember that the item needed nothing at this `updatedAt` (SINGLE_FILE,
-   * SKIPPED_M4B) or was encoded at this kbps (ENCODED).
-   * @param {string} ns SINGLE_FILE, SKIPPED_M4B or ENCODED
+   * SKIPPED_M4B), was encoded at this kbps (ENCODED), or has an encode
+   * awaiting its outcome (PENDING_ENCODES, a plain object).
+   * @param {string} ns SINGLE_FILE, SKIPPED_M4B, ENCODED or PENDING_ENCODES
    * @param {string} itemId
-   * @param {number | string} updatedAt
+   * @param {number | string | object} value
    */
-  set(ns, itemId, updatedAt) {
-    if (this.maps[ns].get(itemId) === updatedAt) return;
-    this.maps[ns].set(itemId, updatedAt);
+  set(ns, itemId, value) {
+    if (this.maps[ns].get(itemId) === value) return;
+    this.maps[ns].set(itemId, value);
     this.dirty = true;
   }
 
   /**
+   * All entries of a namespace.
+   * @param {string} ns
+   * @returns {Array<[string, number | string | object]>}
+   */
+  entries(ns) {
+    return [...this.maps[ns]];
+  }
+
+  /**
    * Forget an item so the next scan inspects it again.
-   * @param {string} ns SINGLE_FILE, SKIPPED_M4B or ENCODED
+   * @param {string} ns SINGLE_FILE, SKIPPED_M4B, ENCODED or PENDING_ENCODES
    * @param {string} itemId
    */
   delete(ns, itemId) {
@@ -150,4 +173,14 @@ class ScanCache {
   }
 }
 
-module.exports = { ScanCache, scanFingerprint, SINGLE_FILE, SKIPPED_M4B, ENCODED };
+/**
+ * Whether a value read from the cache file fits its namespace.
+ * @param {string} ns
+ * @param {unknown} value
+ */
+function isValidValue(ns, value) {
+  if (OBJECT_VALUED.includes(ns)) return !!value && typeof value === 'object' && !Array.isArray(value);
+  return typeof value === 'number' || typeof value === 'string';
+}
+
+module.exports = { ScanCache, scanFingerprint, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES };

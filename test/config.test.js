@@ -95,3 +95,12 @@ test('LOG_PROGRESS defaults to on and can be disabled', () => {
   assert.equal(loadConfig({ ...base, LOG_PROGRESS: 'false' }).config.logProgress, false);
   assert.throws(() => loadConfig({ ...base, LOG_PROGRESS: 'sometimes' }), /LOG_PROGRESS/);
 });
+
+test('CODEC is lower-cased; CODEC=copy disables CONVERT_SINGLE_FILES', () => {
+  assert.equal(loadConfig({ ...base, CODEC: 'AAC' }).config.codec, 'aac');
+  const { config, warnings } = loadConfig({ ...base, CODEC: 'Copy', BITRATE_CAP: '64k', CONVERT_SINGLE_FILES: 'true', CONVERT_NON_M4B: 'true' });
+  assert.equal(config.codec, 'copy');
+  assert.equal(config.convertSingleFiles, false);
+  assert.equal(config.convertNonM4b, true);
+  assert.match(warnings.join('\n'), /CONVERT_SINGLE_FILES has no effect with CODEC=copy/);
+});

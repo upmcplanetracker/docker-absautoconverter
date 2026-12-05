@@ -1,13 +1,18 @@
 'use strict';
 
 const fs = require('fs');
-const { PAGE_SIZE } = require('./abs-client');
 const { describeError, isClientError, formatClock, formatDuration } = require('./log');
 const media = require('./media');
-const { ScanCache, SINGLE_FILE, SKIPPED_M4B, ENCODED } = require('./scan-cache');
+const { ScanCache, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES } = require('./scan-cache');
 
 /** Give up on determining an outcome after this many failed checks */
 const MAX_OUTCOME_CHECKS = 3;
+/**
+ * Backstop for library paging: stop after this many pages (100,000 books)
+ * even if Audiobookshelf keeps saying there is more, e.g. a server that
+ * ignores the page parameter and returns the same full page every time.
+ */
+const MAX_PAGES = 1000;
 /** Characters of a library ID shown in log labels */
 const LIBRARY_ID_CHARS = 8;
 /** Progress is logged each time a book crosses a multiple of this (percent) */
@@ -36,9 +41,11 @@ function progressBar(percent) {
  *  3. start multi-file merges for free slots
  *  4. optionally scan single-file books (re-encode / convert / embed)
  *
- * Pending outcomes are in memory; failure counts live in the injected
- * FailureTracker and scan results in the injected ScanCache (both optionally
- * persisted). The scan cache is flushed once at the end of every cycle.
+ * Pending outcomes are in memory, and pending encodes are also mirrored into
+ * the scan cache so a restart can still judge them. Failure counts live in
+ * the injected FailureTracker and scan results in the injected ScanCache
+ * (both optionally persisted). The scan cache is flushed once at the end of
+ * every cycle.
  *
  * Outcomes are tallied per batch (everything started since the converter was
  * last idle). When the last pending outcome resolves, one summary line is
@@ -69,6 +76,27 @@ class Converter {
     this.batch = emptyBatch();
     /** True while runCycle() runs; the batch summary then waits for its end */
     this.cycleRunning = false;
+    this.restorePending();
+  }
+
+  /**
+   * Re-adopt encodes that were started before a restart and whose outcome was
+   * never checked (saved by startEncode in the scan cache). The next cycle
+   * waits for them while Audiobookshelf still lists the task, then judges
+   * them like any other encode, so a failed one is retried instead of being
+   * trusted through its `encoded` record. Malformed entries are dropped.
+   */
+  restorePending() {
+    let restored = 0;
+    for (const [itemId, entry] of this.scanCache.entries(PENDING_ENCODES)) {
+      if (!isRestorablePending(entry)) {
+        this.scanCache.delete(PENDING_ENCODES, itemId);
+        continue;
+      }
+      this.pending.set(itemId, { ...entry });
+      restored++;
+    }
+    if (restored > 0) this.log(`Resuming outcome checks for ${restored} encode(s) started before the restart`);
   }
 
   /** Run one full cycle, then persist scan results. Never throws for expected API errors. */
@@ -235,6 +263,7 @@ class Converter {
    */
   recordOutcome(itemId, result, sizes = {}) {
     this.pending.delete(itemId);
+    this.scanCache.delete(PENDING_ENCODES, itemId);
     const batch = this.batch;
     batch[result]++;
     if (result === 'converted') {
@@ -445,13 +474,23 @@ class Converter {
   // ---------------------------------------------------------------- starting
 
   /**
+   * Target of an encode for log lines: "m4b @ 64k", or "m4b (stream copy)"
+   * with CODEC=copy, where the bitrate is not applied.
+   * @param {number} kbps
+   */
+  describeTarget(kbps) {
+    return this.config.codec === 'copy' ? 'm4b (stream copy)' : `m4b @ ${kbps}k`;
+  }
+
+  /**
    * Start an encode and track it. A 4xx rejection counts as a failed attempt;
    * network errors and 5xx don't (an ABS outage shouldn't block books).
    *
    * The book is recorded as encoded at `kbps` as soon as ABS accepts the job,
-   * not when the outcome is checked: pending outcomes live in memory, and a
-   * restart in between must not let a stale ABS bitrate trigger a re-encode.
-   * A failed outcome removes the record again.
+   * not when the outcome is checked, so a restart in between can't let a
+   * stale ABS bitrate trigger a re-encode. The pending entry is saved too
+   * (PENDING_ENCODES), so after a restart the outcome is still checked and a
+   * failed encode removes the record again.
    * @returns {Promise<boolean>} whether the encode was started
    */
   async startEncode(libraryId, item, kbps, files, singleFile) {
@@ -462,15 +501,19 @@ class Converter {
       if (isClientError(error)) this.failures.record(item.id, item.title, item.metadataKey, 'Starting conversion');
       return false;
     }
-    this.pending.set(item.id, {
+    const entry = {
       libraryId,
       title: item.title,
       metadataKey: item.metadataKey,
       startedAt: this.now().toISOString(),
       requestedKbps: kbps,
+      codec: this.config.codec,
       before: media.summarizeAudioFiles(files),
       singleFile,
-    });
+    };
+    this.pending.set(item.id, entry);
+    // A copy: the live entry gains transient fields (resolving, progressStep)
+    this.scanCache.set(PENDING_ENCODES, item.id, { ...entry });
     this.scanCache.set(ENCODED, item.id, kbps);
     return true;
   }
@@ -495,6 +538,32 @@ class Converter {
     return true;
   }
 
+  // ----------------------------------------------------------------- paging
+
+  /**
+   * Pages of a library's items, fetched lazily: breaking out of the
+   * `for await` loop stops further requests. Ends after the last page, on a
+   * fetch error (logged; the next cycle retries) or after MAX_PAGES.
+   * @param {string} libraryId
+   * @param {'single' | 'multi'} tracks
+   * @param {(msg: string) => void} log
+   * @returns {AsyncGenerator<{ page: number, items: Array<object> }>}
+   */
+  async *libraryPages(libraryId, tracks, log) {
+    for (let page = 0; page < MAX_PAGES; page++) {
+      let result;
+      try {
+        result = await this.client.listItems(libraryId, tracks, page);
+      } catch (error) {
+        log(`Error fetching ${tracks}-file items: ${describeError(error)}`);
+        return;
+      }
+      yield { page, items: result.items };
+      if (!result.hasMore) return;
+    }
+    log(`Warning: stopped after ${MAX_PAGES} pages of ${tracks}-file items; is Audiobookshelf ignoring the page parameter?`);
+  }
+
   // -------------------------------------------------------------- multi-file
 
   /**
@@ -509,14 +578,7 @@ class Converter {
       const log = this.logFor(libraryId);
       let busy = 0;
       let blocked = 0;
-      for (let page = 0; slots > 0; page++) {
-        let items;
-        try {
-          items = await this.client.listItems(libraryId, 'multi', page);
-        } catch (error) {
-          log(`Error fetching multi-file items: ${describeError(error)}`);
-          break;
-        }
+      for await (const { page, items } of this.libraryPages(libraryId, 'multi', log)) {
         if (page === 0 && items.length === 0) log('No multi-file audiobooks');
 
         for (const item of items) {
@@ -542,14 +604,14 @@ class Converter {
 
           const sourceKbps = media.sourceKbpsOf(files);
           const kbps = media.multiFileBitrate(this.config, sourceKbps);
-          log(`Starting conversion: ${item.title} (${files.length} files, source ${sourceKbps ? sourceKbps + 'k' : 'unknown'} -> m4b @ ${kbps}k)`);
+          log(`Starting conversion: ${item.title} (${files.length} files, source ${sourceKbps ? sourceKbps + 'k' : 'unknown'} -> ${this.describeTarget(kbps)})`);
           if (await this.startEncode(libraryId, item, kbps, files, false)) {
             slots--;
             started++;
           }
         }
 
-        if (items.length < PAGE_SIZE) break; // last page
+        if (slots <= 0) break;
       }
       if (busy > 0) log(`Skipped ${busy} multi-file book(s) already converting or awaiting outcome`);
       if (blocked > 0) log(`Skipped ${blocked} multi-file book(s) with too many failures (edit them in Audiobookshelf to retry)`);
@@ -578,19 +640,12 @@ class Converter {
     const hasCapacity = () => budget > 0 && (slots > 0 || canEmbed());
 
     for (const libraryId of config.libraryIds) {
+      if (!hasCapacity()) break;
       const log = this.logFor(libraryId);
       let started = 0;
       let embedsStarted = 0;
       let checked = 0;
-      for (let page = 0; hasCapacity(); page++) {
-        let items;
-        try {
-          items = await this.client.listItems(libraryId, 'single', page);
-        } catch (error) {
-          log(`Error fetching single-file items: ${describeError(error)}`);
-          break;
-        }
-
+      for await (const { items } of this.libraryPages(libraryId, 'single', log)) {
         for (const item of items) {
           if (!hasCapacity()) break;
           if (this.scanCache.isCurrent(SINGLE_FILE, item.id, item.updatedAt)) continue;
@@ -620,12 +675,18 @@ class Converter {
           const file = files[0];
           const codec = file.codec || 'unknown codec';
           const sourceText = describeSourceBitrate(file);
-          const decision = media.singleFileDecision(config, file, this.scanCache.get(ENCODED, item.id));
+          const encodedKbps = this.scanCache.get(ENCODED, item.id);
+          const decision = media.singleFileDecision(config, file, encodedKbps);
+          if (decision.encodedRecordStale) {
+            // The encoder only writes m4b, so this file was never replaced
+            log(`Ignoring the record that "${item.title}" was encoded at ${encodedKbps}k: it is still ${file.path}, so that encode never landed`);
+            this.scanCache.delete(ENCODED, item.id);
+          }
 
           if (decision.convert) {
             if (slots <= 0) continue; // no free slot, pick it up next cycle
             const kbps = media.singleFileBitrate(config, file.bitrateKbps);
-            log(`Starting single-file conversion: ${item.title} (${codec} @ ${sourceText} -> m4b @ ${kbps}k)`);
+            log(`Starting single-file conversion: ${item.title} (${codec} @ ${sourceText} -> ${this.describeTarget(kbps)})`);
             if (await this.startEncode(libraryId, item, kbps, files, true)) {
               slots--;
               started++;
@@ -655,14 +716,15 @@ class Converter {
           if (decision.alreadyEncoded) reasons.push(`already encoded at ${this.scanCache.get(ENCODED, item.id)}k by this converter`);
           if (config.convertNonM4b && decision.isM4b) reasons.push('already m4b');
           if (config.convertSingleFiles && decision.targetKbps) {
-            reasons.push(file.bitrateKbps ? `within target ${decision.targetKbps}k (+10% tolerance)` : 'bitrate unknown');
+            if (!file.bitrateKbps) reasons.push('bitrate unknown');
+            else if (!decision.aboveTarget) reasons.push(`within target ${decision.targetKbps}k (+10% tolerance)`);
           }
           if (config.embedMetadata) reasons.push('embedded tags match Audiobookshelf');
           log(`Single-file skip: ${item.title} (${codec} @ ${sourceText}) — ${reasons.join(', ') || 'no single-file option applies'}, nothing to do`);
           this.scanCache.set(SINGLE_FILE, item.id, item.updatedAt);
         }
 
-        if (items.length < PAGE_SIZE) break; // last page
+        if (!hasCapacity()) break;
       }
 
       // Books checked in earlier cycles are cached, so a quiet cycle after the
@@ -673,10 +735,22 @@ class Converter {
       }
       totalStarted += started;
       totalEmbedsStarted += embedsStarted;
-      if (!hasCapacity()) break;
     }
     return { started: totalStarted, embedsStarted: totalEmbedsStarted };
   }
+}
+
+/**
+ * Whether a pending entry read back from the scan cache has the fields the
+ * outcome check needs.
+ * @param {unknown} entry
+ */
+function isRestorablePending(entry) {
+  return !!entry && typeof entry === 'object'
+    && typeof entry.title === 'string'
+    && typeof entry.libraryId === 'string'
+    && typeof entry.startedAt === 'string'
+    && typeof entry.requestedKbps === 'number' && entry.requestedKbps > 0;
 }
 
 /** Fresh per-batch outcome tally; sizesComplete turns false if any conversion lacked sizes */
@@ -699,4 +773,4 @@ function describeSourceBitrate(file) {
   return `${bitrateKbps}k`;
 }
 
-module.exports = { Converter, MAX_OUTCOME_CHECKS, describeSourceBitrate, progressBar };
+module.exports = { Converter, MAX_OUTCOME_CHECKS, MAX_PAGES, describeSourceBitrate, progressBar };

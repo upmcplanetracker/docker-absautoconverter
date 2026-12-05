@@ -1,32 +1,67 @@
 services:
   abs-autoconverter:
+    # :latest follows main; pin a version (e.g. :2.1.0) to choose when you upgrade
     image: ghcr.io/upmcplanetracker/docker-absautoconverter:latest
     container_name: abs-autoconverter
     restart: unless-stopped
+
+    # Hardening
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp                                     # heartbeat file for the health check
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    pids_limit: 64
+    mem_limit: 256m
+
+    # SIGTERM waits up to 20s for a running cycle; Docker's default is 10s
+    stop_grace_period: 30s
+
+    # Docker's json-file driver never rotates by default
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
     volumes:
-      - ./data:/data
+      - ./data:/data                             # must be writable by uid 1000
+
+    # Alternative to TOKEN: a Docker secret read through TOKEN_FILE
+    # secrets:
+    #   - abs_token
+
     environment:
       TZ: "America/New_York"
-      DOMAIN: "https://abs.example.com"            # required
-      LIBRARY_ID: "lib1-id,lib2-id"                # required, comma-separated
-      TOKEN: "YOUR AUDIOBOOKSHELF API TOKEN"       # required (or TOKEN_FILE)
-      MAX_PARALLEL_CONVERSIONS: "3"                # default 5
+      # Prefer ABS's internal address (same Docker network or LAN) over a
+      # public hostname: the admin API key travels with every request
+      DOMAIN: "http://audiobookshelf:80"         # required
+      LIBRARY_ID: "lib1-id,lib2-id"              # required, comma-separated
+      TOKEN: "YOUR AUDIOBOOKSHELF API TOKEN"     # required (or TOKEN_FILE), admin user
+      # TOKEN_FILE: "/run/secrets/abs_token"
       # CRON_SETTING: "20 * * * *"
-      # RUN_ON_START: "true"
-      BITRATE: "128k"                              # or "source"
+      # RUN_ON_START: "false"
+      MAX_PARALLEL_CONVERSIONS: "3"              # default 5
+      BITRATE: "128k"                            # or "source"
       # BITRATE_CAP: "64k"
-      # CODEC: "aac"
+      # CODEC: "aac"                             # "copy" = stream copy, no re-encode
+      # MAX_CONVERSION_FAILURES: "3"
       FAILURE_PERSIST_PATH: "/data/failures.json"
       SCAN_CACHE_PATH: "/data/scan-cache.json"
-      CONVERSION_LOG_PATH: "/data/conversions.log"
-      # CONVERT_SINGLE_FILES: "true"
-      # CONVERT_NON_M4B: "true"
-      # EMBED_METADATA: "true"
-      # DO_NOT_MERGE_M4B: "true"
+      CONVERSION_LOG_PATH: "/data/conversions.log"   # grows forever; see README "Housekeeping"
+      # CONVERT_SINGLE_FILES: "false"
+      # CONVERT_NON_M4B: "false"
+      # EMBED_METADATA: "false"
+      # DO_NOT_MERGE_M4B: "false"
+      # LOG_PROGRESS: "true"
+      # HTTP_TIMEOUT_MS: "30000"
+      # SINGLE_FILE_CHECK_BUDGET: "500"
+      # MAX_PENDING_EMBEDS: "10"
+      # HEALTH_MAX_CYCLE_MINUTES: "180"
+      # HEALTH_FILE: "/tmp/abs-autoconverter-health.json"
+
+# secrets:
+#   abs_token:
+#     file: ./abs_token.txt

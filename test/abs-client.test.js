@@ -37,8 +37,9 @@ test('listItems maps results and builds the base64 filter', async () => {
       { id: 'li_2', media: { metadata: {} } }, // no title → ignored
     ],
   });
-  const items = await new AbsClient({}, http).listItems('lib 1', 'multi', 2);
+  const { items, hasMore } = await new AbsClient({}, http).listItems('lib 1', 'multi', 2);
   assert.equal(items.length, 1);
+  assert.equal(hasMore, false);
   assert.deepEqual({ ...items[0], metadataKey: undefined }, { id: 'li_1', title: 'A', updatedAt: 5, isFile: true, metadataKey: undefined });
   assert.equal(items[0].metadataKey, metadataKey({ title: 'A' }));
   assert.equal(tracksFilter('multi'), 'tracks.bXVsdGk=');
@@ -96,4 +97,16 @@ test('listLibraries returns id and name only', async () => {
   const client = new AbsClient({}, http);
   assert.deepEqual(await client.listLibraries(), [{ id: 'l1', name: 'Audiobooks' }, { id: 'l2', name: '' }]);
   assert.equal(requests[0].url, 'https://abs.example.com/api/libraries');
+});
+
+test('listItems decides hasMore from the raw page and total, not the filtered items', async () => {
+  const full = Array.from({ length: 100 }, (_, i) => ({ id: `li_${i}`, media: { metadata: i === 5 ? {} : { title: `T${i}` } } }));
+  const run = async (data, page = 0) => new AbsClient({}, recordingHttp(data).http).listItems('lib', 'single', page);
+
+  const withMore = await run({ results: full, total: 250 });
+  assert.equal(withMore.items.length, 99); // untitled one dropped...
+  assert.equal(withMore.hasMore, true); // ...but the page was full and more remain
+  assert.equal((await run({ results: full, total: 300 }, 2)).hasMore, false); // 300 = exactly 3 pages
+  assert.equal((await run({ results: full })).hasMore, true); // no total: a full page may have a successor
+  assert.equal((await run({ results: full.slice(0, 40), total: 40 })).hasMore, false);
 });
