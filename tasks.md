@@ -78,3 +78,19 @@
 - [x] Linear ETA on encode progress lines (actual progress, not the milestone; date shown past midnight); none for embeds + tests
 - [x] `took …` on the completion line + tests; injectable clock (`now`) in `Converter`
 - [x] `formatClock` / `formatDuration` in `src/log.js` + `test/log.test.js`
+
+## Review fixes
+
+- [x] Pagination: `listItems` → `{ items, hasMore }` from raw count + `total`; `MAX_PAGES` backstop; converter loops + tests (untitled item, server ignoring `page`)
+- [x] Persist pending encodes in the scan cache (`pendingEncodes`), restore at startup + tests (restart then failed encode is retried; restart then success is logged)
+- [x] Ignore `encoded` when the file isn't m4b + test
+- [x] Accurate single-file skip reasons + test
+- [x] `CODEC=copy`: disable `CONVERT_SINGLE_FILES` with a warning; outcome = one m4b + tests
+- [x] Heartbeat via `saveJsonAtomic`
+- [x] Dockerfile: drop npm/yarn/corepack, absolute health check path
+- [x] Compose: grace period, limits, log rotation, all env vars
+- [x] Quadlet: `StopTimeout`, `TimeoutStopSec`, limits, all env vars
+- [x] CI: `latest` gating, per-job permissions, SHA pins, `persist-credentials: false`
+- [x] README + plan.md drift, housekeeping section
+- [x] Verify: lint, tests, startup smoke test
+- [x] Branch, push, open PR

@@ -34,10 +34,10 @@ test/*.test.js      node:test unit tests
 
 ## Packaging
 
-- `node:24-alpine`, non-root `node` user, `npm ci --omit=dev` from a committed lockfile
+- `node:24-alpine` (now `node:26-alpine`, see below), non-root `node` user, `npm ci --omit=dev` from a committed lockfile
 - SIGTERM/SIGINT handling, HEALTHCHECK via heartbeat file in `/tmp`
 - `.dockerignore`, OCI labels
-- GitHub Actions: manual (`workflow_dispatch`) or `vX.Y.Z` tag push (skipped when that version already exists in GHCR), `linux/amd64` only, lint + test then push to GHCR
+- GitHub Actions: manual (`workflow_dispatch`) or `vX.Y.Z` tag push (skipped when that version already exists in GHCR), `linux/amd64` only at the time (now `linux/amd64` + `linux/arm64`), lint + test then push to GHCR
 - Dependabot for npm, Actions and the Docker base image
 - `docker-compose.yml` and a Podman Quadlet example pointing at the GHCR image
 - `TOKEN_FILE` for Podman/Docker secrets
@@ -194,3 +194,33 @@ when a batch of work ended and no hint of when the next cycle runs.
 | ETA | `describeEta`: elapsed since `startedAt` × (100 − p) / p, using the actual progress value. Checked against a real run (5 parallel encodes): within ~1–2 min at 33% and ~30 s at 66%. Encodes only |
 | Duration | Completion line ends with `took 4m 29s` (`startedAt` → outcome check); the conversion log already has both timestamps |
 | Clock | `Converter` takes an optional `now()` so ETA and duration are testable |
+
+## Review fixes (Dec 2026)
+
+A review of the whole repo found two bugs, reproduced against the code, plus
+hardening and documentation drift.
+
+### Bugs
+
+| # | Problem | Fix |
+|---|---------|-----|
+| 1 | `listItems` drops results without a title, and both paging loops treat a page shorter than `PAGE_SIZE` as the last one. One untitled book on a page hides every later page (repro: 101 items, one untitled on page 0 → 99 seen, page 1 never fetched). A server that ignored `page` would also loop forever | `listItems` returns `{ items, hasMore }`, decided from the raw result count and ABS's `total`. Loops stop on `!hasMore` and after `MAX_PAGES` as a backstop |
+| 2 | `encoded` is saved when ABS accepts an encode, but the pending outcome is memory-only. A restart mid-encode followed by a failed/lost encode leaves the book marked done forever (repro: a 128k `.mp3` logged as "already encoded at 64k … within target 64k") | Pending encodes are saved in the scan cache (`pendingEncodes`, kept across setting changes) and restored at startup, so their outcome is still checked. Independently, an `encoded` record is ignored when the file isn't `.m4b`: ABS's encoder always writes m4b, so a non-m4b file proves the encode never landed |
+| 3 | The skip line adds "within target" even when the book is above target and skipped only by the `encoded` guard | Reasons describe the actual bitrate |
+| 4 | `CODEC=copy` can't change a bitrate, so single-file outcome checks always fail and books get blocked | `CONVERT_SINGLE_FILES` is disabled with a warning under `CODEC=copy`; with `copy` an encode succeeds on "one m4b" alone |
+
+### Hardening
+
+| Piece | Change |
+|-------|--------|
+| Heartbeat | Written with `saveJsonAtomic` so the health check never reads a half-written file |
+| Shutdown | Compose `stop_grace_period: 30s`; Quadlet `StopTimeout=30` (podman's own default is 10s, shorter than the 20s grace) and `TimeoutStopSec=45` |
+| Resource limits | Compose `pids_limit`, `mem_limit`, json-file log rotation; Quadlet `PidsLimit=` and `--memory` |
+| Image | npm/npx/corepack/yarn removed from the runtime image (unused, and the usual source of scanner findings); health check by absolute path |
+| CI | `latest` only from `main` or a version tag (a manual run from another branch no longer moves `latest`, which `AutoUpdate=registry` would pull); per-job permissions (`check` only reads packages); actions pinned to commit SHAs with the version in a comment (Dependabot keeps them current); `persist-credentials: false` on checkout |
+
+### Docs
+
+- README: housekeeping section (conversion log growth, `*.corrupt-*` files, container log rotation), `HEALTH_FILE` in the env table, `/data` covers all three state files, Node 26, module layout, internal `DOMAIN` advice, restart behaviour of pending encodes
+- `docker-compose.yml` / Quadlet list every setting the README documents (optional ones commented)
+- Packaging section above is historical; current base is `node:26-alpine` and images are `linux/amd64` + `linux/arm64`

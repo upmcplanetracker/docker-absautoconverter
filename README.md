@@ -2,14 +2,14 @@
 
 Automatically converts audiobooks in [Audiobookshelf](https://www.audiobookshelf.org) to single-file `.m4b`, using Audiobookshelf's own built-in encoder through its API. It can run on a different host than Audiobookshelf.
 
-This is a hardened fork of [cutzenfriend/docker-absautoconverter](https://github.com/cutzenfriend/docker-absautoconverter). It no longer tracks upstream: the code is split into modules with unit tests, the image runs as non-root on `node:24-alpine`, and configuration is strictly validated.
+This is a hardened fork of [cutzenfriend/docker-absautoconverter](https://github.com/cutzenfriend/docker-absautoconverter). It no longer tracks upstream: the code is split into modules with unit tests, the image runs as non-root on `node:26-alpine` without npm, and configuration is strictly validated.
 
 ## How it works
 
 Each cycle (cron, default every hour at minute 20):
 
 1. Read Audiobookshelf's task list. If it can't be read, the whole cycle is skipped. Free slots are `MAX_PARALLEL_CONVERSIONS` minus the encodes already running.
-2. Resolve the outcome of encodes and embeds started in earlier cycles. Audiobookshelf drops finished tasks from its list, so the outcome is read from the item's files: a single `.m4b` means success. Successes are logged (and optionally written to `CONVERSION_LOG_PATH`); failures count toward `MAX_CONVERSION_FAILURES`.
+2. Resolve the outcome of encodes and embeds started in earlier cycles (including encodes started before a restart, with `SCAN_CACHE_PATH`). Audiobookshelf drops finished tasks from its list, so the outcome is read from the item's files: a single `.m4b` means success. Successes are logged (and optionally written to `CONVERSION_LOG_PATH`); failures count toward `MAX_CONVERSION_FAILURES`.
 3. Page through each library's multi-file books and start merges until the slots are used. Items that are converting, awaiting an outcome check, or blocked by failures are skipped.
 4. Optionally, scan single-file books: re-encode them (`CONVERT_SINGLE_FILES`), convert non-m4b files (`CONVERT_NON_M4B`), or embed metadata (`EMBED_METADATA`).
 
@@ -19,8 +19,10 @@ Only one cycle runs at a time. If a cycle is still running when the next one is 
 
 Images are built by the **Build image** workflow and pushed to `ghcr.io/upmcplanetracker/docker-absautoconverter`. Images are built for `linux/amd64` and `linux/arm64`.
 
-- **Manual** (Actions → Build image → Run workflow): always builds; pushes `latest`, the short commit SHA, and an optional extra tag.
+- **Manual** (Actions → Build image → Run workflow): always builds; pushes the short commit SHA and an optional extra tag, plus `latest` when run on `main`. A run from any other branch never moves `latest`, so a test build can't reach hosts that auto-update from it.
 - **Tag push** (`git tag v2.1.0 && git push origin v2.1.0`): builds only if `2.1.0` isn't already in GHCR; pushes `2.1.0`, `2.1`, `latest` and the short SHA. Re-pushing an existing version tag is a no-op.
+
+`latest` follows `main`. To choose when you upgrade, pin a version tag (`:2.1.0`) instead. The workflow's actions are pinned to commit SHAs; Dependabot keeps them current.
 
 ### Podman Quadlet
 
@@ -30,9 +32,15 @@ See [`quadlet/abs-autoconverter.container`](quadlet/abs-autoconverter.container)
 
 See [`docker-compose.yml`](docker-compose.yml).
 
-Mount `/data` if you use `FAILURE_PERSIST_PATH` or `CONVERSION_LOG_PATH`. The container runs as uid 1000 (`node`), so the host directory must be writable by that uid.
+Mount `/data` if you use `FAILURE_PERSIST_PATH`, `SCAN_CACHE_PATH` or `CONVERSION_LOG_PATH`. The container runs as uid 1000 (`node`), so the host directory must be writable by that uid.
 
-The API token must belong to an Audiobookshelf **admin** user. It is sent only in the `Authorization: Bearer` header, never in a URL.
+The example also sets `stop_grace_period: 30s`, process and memory limits, and log rotation (see [Stopping](#stopping) and [Housekeeping](#housekeeping)).
+
+### API token and `DOMAIN`
+
+The API token must belong to an Audiobookshelf **admin** user: encoding and the progress feed both require it. It is sent only in the `Authorization: Bearer` header (and in the Socket.IO login), never in a URL.
+
+Because that key can do anything in Audiobookshelf, point `DOMAIN` at Audiobookshelf's internal address when you can: the container name on a shared Docker/Podman network (`http://audiobookshelf:80`), or its LAN address. Going out through a public hostname or tunnel works, but sends the key further than it needs to go. Prefer `TOKEN_FILE` with a Docker/Podman secret over `TOKEN`, so the key isn't visible in `docker inspect`.
 
 ## Environment variables
 
@@ -47,12 +55,12 @@ The API token must belong to an Audiobookshelf **admin** user. It is sent only i
 | `RUN_ON_START` | `false` | Also run one cycle immediately at startup |
 | `BITRATE` | `128k` | Encode bitrate (`64k`, `64` and `64K` are all accepted), or `source` to match each book's source bitrate |
 | `BITRATE_CAP` | — | Use the lower of the source bitrate and this cap; never upscales. Overrides `BITRATE` |
-| `CODEC` | Audiobookshelf default (`aac`) | Codec passed to the encoder |
+| `CODEC` | Audiobookshelf default (`aac`) | Codec passed to the encoder (case-insensitive). `copy` merges or remuxes without re-encoding, so the bitrate settings don't apply; it disables `CONVERT_SINGLE_FILES` |
 | `MAX_CONVERSION_FAILURES` | `3` | Failed attempts before a book is skipped |
 | `FAILURE_PERSIST_PATH` | — | JSON file that keeps failure counts across restarts, e.g. `/data/failures.json` |
-| `SCAN_CACHE_PATH` | — | JSON file that remembers books already checked and needing nothing, so a restart doesn't re-inspect the whole library, e.g. `/data/scan-cache.json` |
-| `CONVERSION_LOG_PATH` | — | JSON-lines log of completed conversions and embeds, e.g. `/data/conversions.log` |
-| `CONVERT_SINGLE_FILES` | `false` | Re-encode single-file books more than 10% above the target (`BITRATE_CAP`, else `BITRATE`). Disabled with `BITRATE=source` and no cap |
+| `SCAN_CACHE_PATH` | — | JSON file that remembers books already checked and needing nothing, plus encodes still awaiting their outcome, so a restart doesn't re-inspect the whole library or lose track of a running encode, e.g. `/data/scan-cache.json` |
+| `CONVERSION_LOG_PATH` | — | JSON-lines log of completed conversions and embeds, e.g. `/data/conversions.log`. Grows forever; see [Housekeeping](#housekeeping) |
+| `CONVERT_SINGLE_FILES` | `false` | Re-encode single-file books more than 10% above the target (`BITRATE_CAP`, else `BITRATE`). Disabled with `BITRATE=source` and no cap, and with `CODEC=copy` |
 | `CONVERT_NON_M4B` | `false` | Convert single-file books that aren't `.m4b`, whatever their bitrate |
 | `EMBED_METADATA` | `false` | Quick-embed Audiobookshelf metadata into single-file books whose tags differ |
 | `DO_NOT_MERGE_M4B` | `false` | Skip multi-file books that contain any `.m4b` part |
@@ -61,6 +69,7 @@ The API token must belong to an Audiobookshelf **admin** user. It is sent only i
 | `SINGLE_FILE_CHECK_BUDGET` | `500` | Maximum single-file books inspected per cycle. Set it above your library size to check everything in one cycle |
 | `MAX_PENDING_EMBEDS` | `10` | Maximum metadata embeds waiting in Audiobookshelf's queue at once |
 | `HEALTH_MAX_CYCLE_MINUTES` | `180` | The health check fails if one cycle runs longer than this |
+| `HEALTH_FILE` | `/tmp/abs-autoconverter-health.json` | Heartbeat file shared by the process and the health check. Must be on a writable path (a tmpfs with a read-only root) |
 | `TZ` | UTC | Time zone for log timestamps and the cron schedule |
 
 Boolean variables accept `true/1/yes/on` and `false/0/no/off`. Any other value is a configuration error. All errors are reported together at startup, and the container exits with code 1.
@@ -95,7 +104,7 @@ With `CONVERSION_LOG_PATH`, each completed encode appends one line:
 - `bitrateMatched` is `true` when the result is within 10% (and at least 8 kbps) of the requested bitrate.
 - `sizeBytes` is the total size of the item's audio files as Audiobookshelf reports it, or `null` if any file's size is unknown.
 - Embeds are logged with `"type":"embed-metadata"` and `updatedFields`.
-- With `LOG_PROGRESS=true`, outcomes are checked as soon as Audiobookshelf reports the task finished; otherwise on the cycle after the task ends. Before judging an encode, the converter asks Audiobookshelf to rescan the item: ABS writes the new m4b over the original in place without rescanning, so its stored bitrate can otherwise still describe the old file. Pending outcomes are kept in memory, so a restart in the middle of an encode loses that one entry.
+- With `LOG_PROGRESS=true`, outcomes are checked as soon as Audiobookshelf reports the task finished; otherwise on the cycle after the task ends. Before judging an encode, the converter asks Audiobookshelf to rescan the item: ABS writes the new m4b over the original in place without rescanning, so its stored bitrate can otherwise still describe the old file. With `SCAN_CACHE_PATH`, encodes awaiting their outcome are saved too, so after a restart the outcome is still checked and logged; without it, a restart in the middle of an encode loses that one entry. Pending metadata embeds are never saved: if one is lost, the next scan compares the tags again.
 
 ## Single-file books
 
@@ -106,7 +115,8 @@ With `CONVERSION_LOG_PATH`, each completed encode appends one line:
 - The cache file records a fingerprint of `BITRATE`, `BITRATE_CAP`, `CODEC`, `CONVERT_SINGLE_FILES`, `CONVERT_NON_M4B`, `EMBED_METADATA` and `DO_NOT_MERGE_M4B`. If any of these change, the cache is discarded at startup and every book is checked again. Deleting the file has the same effect.
 - A file's source bitrate is the lower of Audiobookshelf's stored `bitRate` and the file's average rate (size × 8 ÷ duration). Audiobookshelf's value can be stale after a re-encode. The average includes cover art and container overhead, so it never understates the audio. Log lines show both when they disagree, e.g. `66k (Audiobookshelf reports 126k)`.
 - Every book this converter encodes is recorded with the bitrate it asked for (`encoded` in the cache file). A recorded book is never converted again while that bitrate is at or below the current target (+10%), whatever Audiobookshelf reports, so books can't be re-encoded in a loop. The record is written when the encode starts and removed if the outcome check finds the encode failed. It survives setting changes, and lowering `BITRATE_CAP` below a recorded bitrate allows one re-encode at the new target. Without `SCAN_CACHE_PATH` the record is lost on restart.
-- If the container stops during an encode that then fails, its record stays and the book isn't retried. Remove its id from `encoded` in the cache file to retry it.
+- If the container restarts during an encode, the encode is restored from `pendingEncodes` in the cache file. The next cycle waits while Audiobookshelf still lists the task, then judges it as usual, so an encode that failed or was lost (for example, because Audiobookshelf restarted too) is counted as a failure and retried.
+- Audiobookshelf's encoder always writes an `.m4b`. If a book with an `encoded` record is still some other format, the record is ignored (and logged) and the book is treated like any other.
 - `EMBED_METADATA` compares title, author, album (title plus subtitle), narrator, genre, year and series. Fields that are empty in Audiobookshelf are ignored.
   - After an embed, the item is rescanned and compared again.
   - Books stored directly in the library root, not in their own folder, can't be rescanned, so they are skipped.
@@ -155,7 +165,7 @@ Container logs aren't a terminal, so each step is a new line, not a bar redrawn 
 
 ## Health check
 
-The process writes a heartbeat to `/tmp/abs-autoconverter-health.json` every 30 seconds, and `healthcheck.js` reads it. The container is reported unhealthy when:
+The process writes a heartbeat to `HEALTH_FILE` (default `/tmp/abs-autoconverter-health.json`) every 30 seconds, atomically (temp file, then rename), and `healthcheck.js` reads it. The container is reported unhealthy when:
 
 - the heartbeat is more than 90 seconds old, or
 - a cycle has been running longer than `HEALTH_MAX_CYCLE_MINUTES`.
@@ -163,6 +173,27 @@ The process writes a heartbeat to `/tmp/abs-autoconverter-health.json` every 30 
 With a read-only root filesystem, `/tmp` must be a tmpfs. Podman does this by default; with Compose, add `tmpfs: [/tmp]`.
 
 Podman ignores a Dockerfile `HEALTHCHECK` for OCI images, so the Quadlet example sets `HealthCmd` itself.
+
+## Stopping
+
+On `SIGTERM` or `SIGINT` the converter stops scheduling, waits up to 20 seconds for a running cycle to finish, saves the scan cache and exits. Both Docker and Podman send `SIGKILL` 10 seconds after `SIGTERM` by default, which can cut that short, so the examples raise it:
+
+- Compose: `stop_grace_period: 30s`
+- Quadlet: `StopTimeout=30` (podman's own timeout) and `TimeoutStopSec=45` (systemd's, which must be longer)
+
+Encodes run inside Audiobookshelf, so stopping the converter never interrupts one. With `SCAN_CACHE_PATH`, its outcome is checked after the next start.
+
+## Housekeeping
+
+The converter keeps its state small, but a few files only ever grow. Check their sizes now and then (`du -sh data/*`, or `ls -lh` on your `/data` mount) and trim them when needed:
+
+| File | Growth | What to do |
+|---|---|---|
+| `CONVERSION_LOG_PATH` (`conversions.log`) | About 1 KB per conversion or embed, forever. Nothing reads it back | Delete it, truncate it (`: > conversions.log`), or archive it whenever you like, even while the container runs: each entry is appended to the file by name. To rotate it automatically, point `logrotate` at it with `copytruncate` |
+| `*.corrupt-<timestamp>` next to the state files | One per unreadable state file found at startup | Inspect if you're curious, then delete |
+| `SCAN_CACHE_PATH` (`scan-cache.json`) | Under 100 bytes per book; entries for deleted books stay | Delete it if it ever matters: every book is checked again on the next cycles, and the `encoded` guard starts over |
+| `FAILURE_PERSIST_PATH` (`failures.json`) | One entry per failing book; cleared on success | Delete an entry, or the file, to retry books now |
+| Container output (`docker logs`) | A few lines per book plus a few per cycle | Compose: the example's `logging` options cap it at 3 × 10 MB. Podman Quadlet logs to journald, which rotates on its own (`journalctl --user --disk-usage` to check) |
 
 ## Development
 
@@ -178,7 +209,10 @@ Layout:
 - `healthcheck.js`: container health check
 - `src/config.js`: environment parsing and validation
 - `src/abs-client.js`: Audiobookshelf API client
+- `src/persist.js`: atomic JSON state files
 - `src/failures.js`: failure tracking
+- `src/scan-cache.js`: scan cache, `encoded` records and pending encodes
+- `src/progress-feed.js`: Socket.IO progress and completion events
 - `src/media.js`: pure helpers for bitrate choice, tag comparison and outcome evaluation
 - `src/converter.js`: the conversion cycle
 
