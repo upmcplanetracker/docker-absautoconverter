@@ -50,7 +50,7 @@ services:
       # MAX_CONVERSION_FAILURES: "3"
       FAILURE_PERSIST_PATH: "/data/failures.json"
       SCAN_CACHE_PATH: "/data/scan-cache.json"
-      CONVERSION_LOG_PATH: "/data/conversions.log"   # grows forever; see README "Housekeeping"
+      CONVERSION_LOG_PATH: "/data/conversions.log"   # grows forever; see docs/CONFIGURATION.md "Housekeeping"
       # CONVERT_SINGLE_FILES: "false"
       # CONVERT_NON_M4B: "false"
       # EMBED_METADATA: "false"
