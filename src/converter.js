@@ -1,12 +1,19 @@
 'use strict';
 
 const fs = require('fs');
-const { describeError, isClientError, formatClock, formatDuration } = require('./log');
+const {
+  describeError, isClientError, wasRefused, isAlreadyRunning, isNotFound, isTransient, formatClock, formatDuration,
+} = require('./log');
 const media = require('./media');
-const { ScanCache, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES } = require('./scan-cache');
+const { ScanCache, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES, PENDING_EMBEDS } = require('./scan-cache');
 
-/** Give up on determining an outcome after this many failed checks */
+/**
+ * Give up on determining an outcome after this many failed checks. Only
+ * definite errors count; an unreachable ABS (isTransient) never does.
+ */
 const MAX_OUTCOME_CHECKS = 3;
+/** Fields of a pending entry that only make sense in this process */
+const TRANSIENT_PENDING_FIELDS = ['resolving', 'progressStep', 'checkAttempts'];
 /**
  * Backstop for library paging: stop after this many pages (100,000 books)
  * even if Audiobookshelf keeps saying there is more, e.g. a server that
@@ -41,11 +48,13 @@ function progressBar(percent) {
  *  3. start multi-file merges for free slots
  *  4. optionally scan single-file books (re-encode / convert / embed)
  *
- * Pending outcomes are in memory, and pending encodes are also mirrored into
- * the scan cache so a restart can still judge them. Failure counts live in
- * the injected FailureTracker and scan results in the injected ScanCache
- * (both optionally persisted). The scan cache is flushed once at the end of
- * every cycle.
+ * Pending outcomes are in memory and mirrored into the scan cache
+ * (PENDING_ENCODES, PENDING_EMBEDS) so a restart can still judge them. A
+ * start is recorded and flushed *before* the request is sent (write-ahead),
+ * so a kill at any point leaves a record of work ABS may be doing. Failure
+ * counts live in the injected FailureTracker and scan results in the
+ * injected ScanCache (both optionally persisted). Starts and outcomes are
+ * flushed as they happen; "needs nothing" results once per cycle.
  *
  * Outcomes are tallied per batch (everything started since the converter was
  * last idle). When the last pending outcome resolves, one summary line is
@@ -80,23 +89,46 @@ class Converter {
   }
 
   /**
-   * Re-adopt encodes that were started before a restart and whose outcome was
-   * never checked (saved by startEncode in the scan cache). The next cycle
+   * Re-adopt encodes and embeds that were started (or were being started)
+   * before a restart and whose outcome was never checked. The next cycle
    * waits for them while Audiobookshelf still lists the task, then judges
-   * them like any other encode, so a failed one is retried instead of being
-   * trusted through its `encoded` record. Malformed entries are dropped.
+   * them like any other, so a failed encode is retried instead of being
+   * trusted through its `encoded` record, and a finished embed isn't
+   * started again. Malformed entries are dropped.
    */
   restorePending() {
-    let restored = 0;
-    for (const [itemId, entry] of this.scanCache.entries(PENDING_ENCODES)) {
-      if (!isRestorablePending(entry)) {
-        this.scanCache.delete(PENDING_ENCODES, itemId);
-        continue;
+    const restore = (ns, isValid, what) => {
+      let restored = 0;
+      for (const [itemId, entry] of this.scanCache.entries(ns)) {
+        if (!isValid(entry) || this.pending.has(itemId)) {
+          this.scanCache.delete(ns, itemId);
+          continue;
+        }
+        this.pending.set(itemId, { ...entry });
+        restored++;
       }
-      this.pending.set(itemId, { ...entry });
-      restored++;
-    }
-    if (restored > 0) this.log(`Resuming outcome checks for ${restored} encode(s) started before the restart`);
+      if (restored > 0) this.log(`Resuming outcome checks for ${restored} ${what}(s) started before the restart`);
+    };
+    restore(PENDING_ENCODES, isRestorablePending, 'encode');
+    restore(PENDING_EMBEDS, isRestorableEmbed, 'metadata embed');
+  }
+
+  /**
+   * Track a start and save it, before or after its request.
+   * @param {string} itemId
+   * @param {object} entry the live pending entry
+   * @returns {boolean} false if the record could not be saved
+   */
+  trackPending(itemId, entry) {
+    this.pending.set(itemId, entry);
+    this.scanCache.set(entry.embed ? PENDING_EMBEDS : PENDING_ENCODES, itemId, persistablePending(entry));
+    return this.scanCache.flush();
+  }
+
+  /** Forget a start that certainly did not happen. */
+  untrackPending(itemId, entry) {
+    this.pending.delete(itemId);
+    this.scanCache.delete(entry.embed ? PENDING_EMBEDS : PENDING_ENCODES, itemId);
   }
 
   /** Run one full cycle, then persist scan results. Never throws for expected API errors. */
@@ -107,6 +139,7 @@ class Converter {
     } finally {
       this.cycleRunning = false;
       this.scanCache.flush();
+      this.failures.flush();
     }
     this.maybeFinishBatch();
   }
@@ -264,6 +297,9 @@ class Converter {
   recordOutcome(itemId, result, sizes = {}) {
     this.pending.delete(itemId);
     this.scanCache.delete(PENDING_ENCODES, itemId);
+    this.scanCache.delete(PENDING_EMBEDS, itemId);
+    // Save now: a kill before the cycle's flush would otherwise re-judge it
+    this.scanCache.flush();
     const batch = this.batch;
     batch[result]++;
     if (result === 'converted') {
@@ -304,6 +340,34 @@ class Converter {
   }
 
   // ---------------------------------------------------------------- outcomes
+
+  /**
+   * An outcome check could not reach a usable answer. A transient error
+   * (ABS unreachable, timeout, gateway error, odd body) just waits for the
+   * next cycle; a 404 means the item is gone; anything else counts towards
+   * MAX_OUTCOME_CHECKS.
+   * @param {string} itemId
+   * @param {object} pending
+   * @param {'conversion' | 'metadata embed'} what
+   * @param {string} step e.g. "rescan", for the log line
+   * @param {unknown} error
+   */
+  outcomeCheckFailed(itemId, pending, what, step, error) {
+    const log = this.logFor(pending.libraryId);
+    if (isNotFound(error)) {
+      log(`"${pending.title}" is no longer in Audiobookshelf, dropping its ${what} check`);
+      for (const ns of [ENCODED, SINGLE_FILE, SKIPPED_M4B]) this.scanCache.delete(ns, itemId);
+      this.failures.clear(itemId);
+      this.recordOutcome(itemId, 'unknown');
+      return;
+    }
+    if (isTransient(error)) {
+      log(`Warning: could not ${step} "${pending.title}" to check its ${what} (${describeError(error)}), checking again next cycle`);
+      return;
+    }
+    log(`Warning: failed to ${step} "${pending.title}" to check its ${what}: ${describeError(error)}`);
+    this.retryOutcomeCheck(itemId, pending, what);
+  }
 
   /** Count a failed outcome check; stop tracking after a few attempts. */
   retryOutcomeCheck(itemId, pending, what) {
@@ -349,27 +413,34 @@ class Converter {
     }
   }
 
-  /** Body of checkEncodeOutcome. */
+  /**
+   * Body of checkEncodeOutcome. A rescan that got no answer defers the
+   * check: judging stale data would call a good encode failed and redo it.
+   * A rescan ABS refused (500 for items in the library root, 4xx) falls
+   * through to its current data, as before.
+   */
   async resolveEncodeOutcome(itemId, pending) {
     try {
       await this.client.scanItem(itemId);
-    } catch {
-      // Fall through to the check with ABS's current data
+    } catch (error) {
+      if (isNotFound(error) || isTransient(error)) {
+        this.outcomeCheckFailed(itemId, pending, 'conversion', 'rescan', error);
+        return;
+      }
     }
 
     let details;
     try {
       details = await this.client.getItemDetails(itemId);
     } catch (error) {
-      this.logFor(pending.libraryId)(`Warning: failed to fetch "${pending.title}" to check its conversion: ${describeError(error)}`);
-      this.retryOutcomeCheck(itemId, pending, 'conversion');
+      this.outcomeCheckFailed(itemId, pending, 'conversion', 'fetch', error);
       return;
     }
 
     const files = details.files;
     if (files.length === 0) {
-      this.logFor(pending.libraryId)(`Warning: "${pending.title}" has no audio files anymore, cannot determine conversion outcome`);
-      this.recordOutcome(itemId, 'unknown');
+      this.logFor(pending.libraryId)(`Warning: "${pending.title}" shows no audio files, cannot determine conversion outcome yet`);
+      this.retryOutcomeCheck(itemId, pending, 'conversion');
       return;
     }
 
@@ -405,7 +476,12 @@ class Converter {
     } else {
       // Not encoded after all: let the scan retry it (subject to the failure limit)
       this.scanCache.delete(ENCODED, itemId);
-      this.failures.record(itemId, pending.title, pending.metadataKey);
+      if (pending.uncertain) {
+        // The start request got no answer, so ABS may never have received it
+        this.logFor(pending.libraryId)(`"${pending.title}" was not converted (the start request got no answer), it will be retried`);
+      } else {
+        this.failures.record(itemId, pending.title, pending.metadataKey);
+      }
       this.recordOutcome(itemId, 'failed');
     }
   }
@@ -428,12 +504,13 @@ class Converter {
   // then compare against ABS again.
   async resolveEmbedOutcome(itemId, pending) {
     let details;
+    let step = 'rescan';
     try {
       await this.client.scanItem(itemId);
+      step = 'fetch';
       details = await this.client.getItemDetails(itemId);
     } catch (error) {
-      this.logFor(pending.libraryId)(`Warning: failed to verify metadata embed for "${pending.title}": ${describeError(error)}`);
-      this.retryOutcomeCheck(itemId, pending, 'metadata embed');
+      this.outcomeCheckFailed(itemId, pending, 'metadata embed', step, error);
       return;
     }
     if (details.files.length !== 1) {
@@ -457,17 +534,24 @@ class Converter {
       this.recordOutcome(itemId, 'embedded');
     } else {
       this.logFor(pending.libraryId)(`Metadata embed for "${pending.title}" did not apply, still differs in: ${remaining.join(', ')}`);
-      this.failures.record(itemId, pending.title, pending.metadataKey, 'Metadata embed');
+      if (!pending.uncertain) this.failures.record(itemId, pending.title, pending.metadataKey, 'Metadata embed');
       this.recordOutcome(itemId, 'failed');
     }
   }
 
+  /**
+   * Append one JSON line. If the file doesn't end in a newline (a write cut
+   * off by a kill, or a `copytruncate` race), a newline goes first so the
+   * torn line doesn't swallow this entry.
+   */
   writeConversionLog(entry) {
-    if (!this.config.conversionLogPath) return;
+    const path = this.config.conversionLogPath;
+    if (!path) return;
     try {
-      fs.appendFileSync(this.config.conversionLogPath, JSON.stringify(entry) + '\n', 'utf8');
+      const prefix = endsWithoutNewline(path) ? '\n' : '';
+      fs.appendFileSync(path, prefix + JSON.stringify(entry) + '\n', 'utf8');
     } catch (error) {
-      this.log(`Warning: failed to write conversion log to ${this.config.conversionLogPath}: ${error.message}`);
+      this.log(`Warning: failed to write conversion log to ${path}: ${error.message}`);
     }
   }
 
@@ -483,24 +567,18 @@ class Converter {
   }
 
   /**
-   * Start an encode and track it. A 4xx rejection counts as a failed attempt;
-   * network errors and 5xx don't (an ABS outage shouldn't block books).
+   * Start an encode and track it.
    *
-   * The book is recorded as encoded at `kbps` as soon as ABS accepts the job,
-   * not when the outcome is checked, so a restart in between can't let a
-   * stale ABS bitrate trigger a re-encode. The pending entry is saved too
-   * (PENDING_ENCODES), so after a restart the outcome is still checked and a
-   * failed encode removes the record again.
-   * @returns {Promise<boolean>} whether the encode was started
+   * Write-ahead: the pending entry and the `encoded` record (book encoded at
+   * `kbps`, so a stale ABS bitrate can't trigger a re-encode) are saved
+   * *before* the request, marked `uncertain`. A kill at any later point
+   * leaves a record that the next start judges. If the record can't be
+   * saved, the encode is not started. See sendStart() for how the answer
+   * is handled.
+   * @returns {Promise<boolean>} whether the encode was (or may have been)
+   *   started; either way it uses a slot
    */
   async startEncode(libraryId, item, kbps, files, singleFile) {
-    try {
-      await this.client.encodeM4b(item.id, kbps, this.config.codec);
-    } catch (error) {
-      this.logFor(libraryId)(`Error starting conversion for "${item.title}": ${describeError(error)}`);
-      if (isClientError(error)) this.failures.record(item.id, item.title, item.metadataKey, 'Starting conversion');
-      return false;
-    }
     const entry = {
       libraryId,
       title: item.title,
@@ -510,31 +588,80 @@ class Converter {
       codec: this.config.codec,
       before: media.summarizeAudioFiles(files),
       singleFile,
+      uncertain: true,
     };
-    this.pending.set(item.id, entry);
-    // A copy: the live entry gains transient fields (resolving, progressStep)
-    this.scanCache.set(PENDING_ENCODES, item.id, { ...entry });
+    const previousKbps = this.scanCache.get(ENCODED, item.id);
     this.scanCache.set(ENCODED, item.id, kbps);
-    return true;
+    return this.sendStart(libraryId, item, entry, 'conversion', () => this.client.encodeM4b(item.id, kbps, this.config.codec), () => {
+      if (previousKbps === undefined) this.scanCache.delete(ENCODED, item.id);
+      else this.scanCache.set(ENCODED, item.id, previousKbps);
+    });
   }
 
-  /** @returns {Promise<boolean>} whether the embed was queued */
+  /**
+   * Start a metadata embed and track it, write-ahead like startEncode.
+   * @returns {Promise<boolean>} whether the embed was (or may have been) queued
+   */
   async startEmbed(libraryId, item, differences) {
-    try {
-      await this.client.embedMetadata(item.id);
-    } catch (error) {
-      this.logFor(libraryId)(`Error starting metadata embed for "${item.title}": ${describeError(error)}`);
-      if (isClientError(error)) this.failures.record(item.id, item.title, item.metadataKey, 'Starting metadata embed');
-      return false;
-    }
-    this.pending.set(item.id, {
+    const entry = {
       libraryId,
       title: item.title,
       metadataKey: item.metadataKey,
       startedAt: this.now().toISOString(),
       embed: true,
       differences,
-    });
+      uncertain: true,
+    };
+    return this.sendStart(libraryId, item, entry, 'metadata embed', () => this.client.embedMetadata(item.id), () => {});
+  }
+
+  /**
+   * Shared start logic: save the intent, send the request, then act on the
+   * answer.
+   * - 2xx: started; the entry stops being uncertain.
+   * - 400 "already processing": ABS is busy with this item; tracked (still
+   *   uncertain), not a failure.
+   * - definite refusal (4xx, 500, 3xx, connection never opened): nothing
+   *   started; the intent is dropped. A 4xx counts as a failed attempt.
+   * - no answer (timeout, reset, 502-504): ABS may have started it; tracked
+   *   as uncertain and judged later without counting a failure if it didn't.
+   * @param {string} libraryId
+   * @param {{ title: string, metadataKey: string, id: string }} item
+   * @param {object} entry pending entry, `uncertain: true`
+   * @param {'conversion' | 'metadata embed'} what
+   * @param {() => Promise<void>} send the start request
+   * @param {() => void} undo reverts cache changes made for this start
+   * @returns {Promise<boolean>} true unless the start certainly didn't happen
+   */
+  async sendStart(libraryId, item, entry, what, send, undo) {
+    const log = this.logFor(libraryId);
+    if (!this.trackPending(item.id, entry)) {
+      this.untrackPending(item.id, entry);
+      undo();
+      log(`Not starting ${what} for "${item.title}": its record could not be saved to ${this.scanCache.path}, so a restart could repeat it`);
+      return false;
+    }
+    try {
+      await send();
+    } catch (error) {
+      if (isAlreadyRunning(error)) {
+        log(`Audiobookshelf is already processing "${item.title}", waiting for it`);
+        return true;
+      }
+      if (wasRefused(error)) {
+        log(`Error starting ${what} for "${item.title}": ${describeError(error)}`);
+        this.untrackPending(item.id, entry);
+        undo();
+        this.scanCache.flush();
+        const kind = what === 'conversion' ? 'Starting conversion' : 'Starting metadata embed';
+        if (isClientError(error)) this.failures.record(item.id, item.title, item.metadataKey, kind);
+        return false;
+      }
+      log(`No answer starting ${what} for "${item.title}" (${describeError(error)}); Audiobookshelf may have started it, its outcome will be checked`);
+      return true;
+    }
+    entry.uncertain = false;
+    this.trackPending(item.id, entry);
     return true;
   }
 
@@ -741,16 +868,68 @@ class Converter {
 }
 
 /**
- * Whether a pending entry read back from the scan cache has the fields the
+ * Fields every restored pending entry needs.
+ * @param {unknown} entry
+ */
+function hasPendingBasics(entry) {
+  return !!entry && typeof entry === 'object'
+    && typeof entry.title === 'string'
+    && typeof entry.libraryId === 'string'
+    && typeof entry.startedAt === 'string' && Number.isFinite(Date.parse(entry.startedAt));
+}
+
+/**
+ * Whether a pending encode read back from the scan cache has the fields the
  * outcome check needs.
  * @param {unknown} entry
  */
 function isRestorablePending(entry) {
-  return !!entry && typeof entry === 'object'
-    && typeof entry.title === 'string'
-    && typeof entry.libraryId === 'string'
-    && typeof entry.startedAt === 'string'
+  return hasPendingBasics(entry) && !entry.embed
     && typeof entry.requestedKbps === 'number' && entry.requestedKbps > 0;
+}
+
+/**
+ * Whether a pending embed read back from the scan cache is usable.
+ * @param {unknown} entry
+ */
+function isRestorableEmbed(entry) {
+  return hasPendingBasics(entry) && entry.embed === true
+    && Array.isArray(entry.differences) && entry.differences.every((d) => typeof d === 'string');
+}
+
+/**
+ * Copy of a pending entry without the fields that only make sense in this
+ * process, for the scan cache. Always a fresh object (ScanCache.set
+ * compares by identity).
+ * @param {object} entry
+ */
+function persistablePending(entry) {
+  const copy = { ...entry };
+  for (const field of TRANSIENT_PENDING_FIELDS) delete copy[field];
+  return copy;
+}
+
+/**
+ * True if the file exists, is not empty, and its last byte isn't a newline.
+ * @param {string} path
+ */
+function endsWithoutNewline(path) {
+  let fd;
+  try {
+    fd = fs.openSync(path, 'r');
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+  try {
+    const { size } = fs.fstatSync(fd);
+    if (size === 0) return false;
+    const last = Buffer.alloc(1);
+    fs.readSync(fd, last, 0, 1, size - 1);
+    return last[0] !== 0x0a;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /** Fresh per-batch outcome tally; sizesComplete turns false if any conversion lacked sizes */

@@ -19,7 +19,7 @@ Image: `ghcr.io/upmcplanetracker/docker-absautoconverter` (`linux/amd64`, `linux
 - **Podman Quadlet:** [`quadlet/abs-autoconverter.container`](../quadlet/abs-autoconverter.container)
 - **Docker Compose:** [`docker-compose.yml`](../docker-compose.yml)
 
-Both examples run read-only and non-root with a health check. Mount `/data` (writable by uid 1000) if you use any of the `*_PATH` settings.
+Both examples run read-only and non-root with a health check. Mount `/data` (writable by uid 1000) if you use any of the `*_PATH` settings. The container refuses to start if a configured `*_PATH` can't be written, or if a state file exists but can't be read, instead of running without its saved state.
 
 **API token:** it must belong to an ABS **admin** user. Prefer `TOKEN_FILE` with a secret over `TOKEN`, and point `DOMAIN` at ABS's internal address (e.g. `http://audiobookshelf:80` on a shared network) rather than a public hostname.
 
@@ -29,7 +29,7 @@ Both examples run read-only and non-root with a health check. Mount `/data` (wri
 
 | Variable | Default | Description |
 |---|---|---|
-| `DOMAIN` | **required** | ABS URL, e.g. `http://audiobookshelf:80` |
+| `DOMAIN` | **required** | ABS URL, e.g. `http://audiobookshelf:80`. Redirects are not followed, so use the final URL |
 | `LIBRARY_ID` | **required** | Library ID(s), comma-separated |
 | `TOKEN` / `TOKEN_FILE` | **required** (one) | ABS admin API token, or a path to a file containing it |
 | `MAX_PARALLEL_CONVERSIONS` | `5` | Max concurrent encodes, including ones already running in ABS |
@@ -47,18 +47,20 @@ Both examples run read-only and non-root with a health check. Mount `/data` (wri
 | `EMBED_METADATA` | `false` | Embed ABS metadata into single-file books whose tags differ |
 | `DO_NOT_MERGE_M4B` | `false` | Skip multi-file books that contain an `.m4b` part |
 | `LOG_PROGRESS` | `true` | Log live progress and completions via ABS's Socket.IO feed |
-| `HTTP_TIMEOUT_MS` | `30000` | Timeout for each ABS API request |
+| `HTTP_TIMEOUT_MS` | `30000` | Timeout for each ABS API request (max `2147483647`) |
 | `SINGLE_FILE_CHECK_BUDGET` | `500` | Max single-file books inspected per cycle |
 | `MAX_PENDING_EMBEDS` | `10` | Max metadata embeds queued in ABS at once |
 | `HEALTH_MAX_CYCLE_MINUTES` | `180` | Health check fails if a cycle runs longer than this |
 | `HEALTH_FILE` | `/tmp/abs-autoconverter-health.json` | Heartbeat file; must be writable (tmpfs) |
 | `TZ` | `UTC` | Time zone for logs and the cron schedule |
 
-Booleans accept `true/1/yes/on` and `false/0/no/off`. Invalid config is reported at startup and the container exits.
+Booleans accept `true/1/yes/on` and `false/0/no/off`. Invalid config (including two `*_PATH`/`HEALTH_FILE` settings naming the same file) is reported at startup and the container exits. An unknown `TZ` is a warning: Node falls back to UTC.
 
 ## Failures
 
-A book is skipped after `MAX_CONVERSION_FAILURES` failed attempts (no single `.m4b` afterwards, or a 4xx from ABS). Network errors and 5xx responses don't count. **To retry a skipped book, fix its metadata in ABS**: the count resets automatically. You can also delete its entry from `failures.json`.
+A book is skipped after `MAX_CONVERSION_FAILURES` failed attempts (no single `.m4b` afterwards, or a 4xx from ABS). Network errors, 5xx responses and ABS's "already processing" answer don't count. **To retry a skipped book, fix its metadata in ABS**: the count resets automatically. You can also delete its entry from `failures.json`.
+
+With `SCAN_CACHE_PATH` set, every encode and embed is saved before it is requested, so a restart or crash at any point still checks its outcome instead of starting it again. A start request that gets no answer (timeout, 502-504) is checked the same way; if nothing changed, the book is retried without counting a failure. While ABS is unreachable, outcome checks wait rather than give up.
 
 ## Example log
 
@@ -71,7 +73,7 @@ All work finished: 1 converted (548.2 MB -> 182.0 MB, 67% smaller), 0 metadata e
 
 ## Housekeeping
 
-`CONVERSION_LOG_PATH` grows forever (~1 KB per entry); truncate or delete it any time, or rotate it with `logrotate` and `copytruncate`. Deleting `scan-cache.json` makes every book get rechecked. `*.corrupt-<timestamp>` files are unreadable state files moved aside at startup and can be deleted.
+`CONVERSION_LOG_PATH` grows forever (~1 KB per entry); truncate or delete it any time, or rotate it with `logrotate` and `copytruncate`. Deleting `scan-cache.json` makes every book get rechecked and forgets in-flight work. `*.corrupt-<timestamp>` (unparseable) and `*.unsupported-<timestamp>` (scan cache from another release, e.g. after a downgrade) files are state files moved aside at startup and can be deleted.
 
 ## Development
 

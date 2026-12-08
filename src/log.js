@@ -80,8 +80,76 @@ function describeError(error) {
  * @returns {boolean}
  */
 function isClientError(error) {
-  const status = error && error.response && error.response.status;
+  const status = statusOf(error);
   return typeof status === 'number' && status >= 400 && status < 500;
 }
 
-module.exports = { log, formatTimestamp, formatClock, formatDuration, describeError, isClientError };
+/** HTTP status of an axios error, or undefined when there was no response. */
+function statusOf(error) {
+  return error && error.response ? error.response.status : undefined;
+}
+
+/**
+ * Statuses a reverse proxy answers with when it got no answer from ABS. The
+ * request may still have reached ABS, so they mean "unknown", not "refused".
+ */
+const GATEWAY_STATUSES = new Set([502, 503, 504]);
+
+/** Network errors raised before the request was sent: ABS never saw it. */
+const NOT_SENT_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'ERR_INVALID_URL']);
+
+/**
+ * True when a start request (encode, embed) certainly did not start a job:
+ * ABS itself answered with an error (3xx with redirects off, 4xx, or 500,
+ * which ABS returns from its own checks), or the connection never opened.
+ * Anything else (timeout, reset, 502-504) may have started it.
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+function wasRefused(error) {
+  const status = statusOf(error);
+  if (typeof status === 'number') return !GATEWAY_STATUSES.has(status);
+  return !!error && NOT_SENT_CODES.has(error.code);
+}
+
+/**
+ * True when ABS refused a start because the item already has an encode or
+ * embed running or queued (`400 "Audiobook is already processing"`,
+ * `400 "... already in queue or processing"`). Not a failure of the book.
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+function isAlreadyRunning(error) {
+  if (statusOf(error) !== 400) return false;
+  const data = error.response.data;
+  const body = typeof data === 'string' ? data : JSON.stringify(data || '');
+  return /already (?:processing|in queue)/i.test(body);
+}
+
+/** True for HTTP 404: the item no longer exists in ABS. */
+function isNotFound(error) {
+  return statusOf(error) === 404;
+}
+
+/**
+ * True when a read got no usable answer and should simply be retried later:
+ * a network error with no response (timeout, refused, reset), a gateway
+ * status, or a body of the wrong shape (`EBADRESPONSE` from AbsClient).
+ * These must not count as a failed check: an ABS outage says nothing about
+ * the book. A plain Error without a code (a bug, not the network) is not
+ * transient, so it still ends in "giving up" instead of retrying forever.
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+function isTransient(error) {
+  if (!error || typeof error !== 'object') return false;
+  if (error.code === 'EBADRESPONSE') return true;
+  const status = statusOf(error);
+  if (status !== undefined) return GATEWAY_STATUSES.has(status);
+  return error.isAxiosError === true || typeof error.code === 'string';
+}
+
+module.exports = {
+  log, formatTimestamp, formatClock, formatDuration, describeError,
+  isClientError, wasRefused, isAlreadyRunning, isNotFound, isTransient,
+};

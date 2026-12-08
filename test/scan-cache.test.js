@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { ScanCache, scanFingerprint, SINGLE_FILE, SKIPPED_M4B, ENCODED } = require('../src/scan-cache');
+const { ScanCache, scanFingerprint, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_EMBEDS } = require('../src/scan-cache');
 
 const tmpFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'abs-scan-')), 'scan-cache.json');
 const make = (file, fingerprint = 'f1', logs = []) => new ScanCache({ path: file, fingerprint, log: (m) => logs.push(m) });
@@ -135,4 +135,45 @@ test('pending encodes round-trip as objects and survive a settings change', () =
   strict.load();
   assert.equal(strict.get(SINGLE_FILE, 'x'), undefined);
   assert.deepEqual(strict.entries(PENDING_ENCODES), []);
+});
+
+test('a file in an unsupported version is moved aside, not overwritten', () => {
+  const file = tmpFile();
+  fs.writeFileSync(file, JSON.stringify({ version: 2, fingerprint: 'f1', encoded: { a: 64 } }));
+  const logs = [];
+  const cache = make(file, 'f1', logs);
+  cache.load();
+  cache.set(ENCODED, 'b', 64);
+  cache.flush();
+  const aside = fs.readdirSync(path.dirname(file)).find((f) => f.startsWith('scan-cache.json.unsupported-'));
+  assert.ok(aside);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(path.dirname(file), aside), 'utf8')).version, 2);
+  assert.match(logs.join('\n'), /unsupported version 2; moved to/);
+});
+
+test('an unknown updatedAt is never stored or current', () => {
+  const cache = make(null);
+  cache.set(SINGLE_FILE, 'a', null);
+  cache.set(SINGLE_FILE, 'b', undefined);
+  assert.equal(cache.isCurrent(SINGLE_FILE, 'a', null), false);
+  assert.equal(cache.isCurrent(SINGLE_FILE, 'b', undefined), false);
+  assert.equal(cache.dirty, false);
+});
+
+test('pending embeds round-trip and survive a settings change', () => {
+  const file = tmpFile();
+  const cache = make(file, 'old');
+  cache.set(PENDING_EMBEDS, 'e', { title: 'E', embed: true, differences: ['title'] });
+  cache.flush();
+  const reloaded = make(file, 'new');
+  reloaded.load();
+  assert.deepEqual(reloaded.get(PENDING_EMBEDS, 'e').differences, ['title']);
+});
+
+test('flush reports whether the state is on disk', () => {
+  assert.equal(make(null).flush(), true);
+  const failing = make('/nonexistent-dir/x/scan-cache.json');
+  failing.set(ENCODED, 'a', 64);
+  assert.equal(failing.flush(), false);
+  assert.equal(failing.dirty, true);
 });

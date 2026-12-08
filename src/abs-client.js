@@ -5,6 +5,24 @@ const axios = require('axios');
 
 const PAGE_SIZE = 100;
 
+/**
+ * Thrown when ABS answers 2xx with a body that isn't what the endpoint
+ * returns (an HTML login page from a proxy, a changed API). Reading such a
+ * body as "empty" would look like "nothing running" or "no audio files" and
+ * start duplicate work, so it is an error instead; `code` lets callers treat
+ * it as transient.
+ */
+class UnexpectedResponseError extends Error {
+  /** @param {string} endpoint e.g. "GET /api/tasks" */
+  constructor(endpoint) {
+    super(`${endpoint} returned an unexpected response body (is DOMAIN pointing at Audiobookshelf?)`);
+    this.name = 'UnexpectedResponseError';
+    this.code = 'EBADRESPONSE';
+  }
+}
+
+const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
 /** ABS list filters are `<group>.<base64 value>` */
 const tracksFilter = (value) => 'tracks.' + Buffer.from(value).toString('base64');
 
@@ -44,7 +62,10 @@ function fileBitrateKbps(f) {
 /**
  * Thin wrapper around the Audiobookshelf HTTP API. Every request uses Bearer
  * auth from a single axios instance with a timeout, so the token never
- * appears in a URL.
+ * appears in a URL. Redirects are not followed: on a 301/302 the HTTP stack
+ * would replay a POST as a GET, so a DOMAIN that redirects (http → https)
+ * fails loudly with its status instead. Response bodies are checked for the
+ * shape each endpoint returns (UnexpectedResponseError otherwise).
  */
 class AbsClient {
   /**
@@ -55,6 +76,7 @@ class AbsClient {
     this.http = http || axios.create({
       baseURL: config.domain,
       timeout: config.httpTimeoutMs,
+      maxRedirects: 0,
       headers: { Authorization: `Bearer ${config.token}` },
     });
   }
@@ -67,15 +89,16 @@ class AbsClient {
     // include=queue also returns embeds waiting in ABS's metadata queue,
     // which only show up as tasks once they start running
     const { data } = await this.http.get('/api/tasks', { params: { include: 'queue' } });
-    const tasks = (data && data.tasks) || [];
+    if (!isObject(data) || !Array.isArray(data.tasks)) throw new UnexpectedResponseError('GET /api/tasks');
+    const tasks = data.tasks.filter(isObject);
     const isRunning = (t) => !t.isFinished && !t.isFailed;
-    const active = tasks.filter((t) => t.action && t.action.includes('encode-m4b') && isRunning(t));
+    const active = tasks.filter((t) => typeof t.action === 'string' && t.action.includes('encode-m4b') && isRunning(t));
     return {
       activeCount: active.length,
       activeItemIds: new Set(active.map((t) => t.data && t.data.libraryItemId).filter(Boolean)),
       embedBusyItemIds: new Set([
         ...tasks.filter((t) => t.action === 'embed-metadata' && isRunning(t)).map((t) => t.data && t.data.libraryItemId),
-        ...((data && data.queuedTaskData && data.queuedTaskData.embedMetadata) || []).map((d) => d.libraryItemId),
+        ...asArray(data.queuedTaskData && data.queuedTaskData.embedMetadata).filter(isObject).map((d) => d.libraryItemId),
       ].filter(Boolean)),
     };
   }
@@ -86,8 +109,8 @@ class AbsClient {
    */
   async listLibraries() {
     const { data } = await this.http.get('/api/libraries');
-    const libraries = (data && Array.isArray(data.libraries)) ? data.libraries : [];
-    return libraries.filter((l) => l && l.id).map((l) => ({ id: l.id, name: l.name || '' }));
+    if (!isObject(data) || !Array.isArray(data.libraries)) throw new UnexpectedResponseError('GET /api/libraries');
+    return data.libraries.filter((l) => l && l.id).map((l) => ({ id: l.id, name: l.name || '' }));
   }
 
   /**
@@ -105,8 +128,9 @@ class AbsClient {
     const { data } = await this.http.get(`/api/libraries/${encodeURIComponent(libraryId)}/items`, {
       params: { limit: PAGE_SIZE, page, filter: tracksFilter(tracks) },
     });
-    const results = (data && Array.isArray(data.results)) ? data.results : [];
-    const total = data && typeof data.total === 'number' ? data.total : null;
+    if (!isObject(data) || !Array.isArray(data.results)) throw new UnexpectedResponseError('GET /api/libraries/:id/items');
+    const { results } = data;
+    const total = typeof data.total === 'number' ? data.total : null;
     const fullPage = results.length >= PAGE_SIZE;
     const hasMore = fullPage && (total == null || (page + 1) * PAGE_SIZE < total);
     const items = results
@@ -127,11 +151,14 @@ class AbsClient {
    */
   async getItemDetails(itemId) {
     const { data } = await this.http.get(`/api/items/${encodeURIComponent(itemId)}`, { params: { expanded: 1 } });
-    const audioFiles = (data && data.media && data.media.audioFiles) || [];
+    // A book always has media.audioFiles (possibly empty); anything else is not an item
+    if (!isObject(data) || !isObject(data.media) || !Array.isArray(data.media.audioFiles)) {
+      throw new UnexpectedResponseError('GET /api/items/:id');
+    }
     return {
-      updatedAt: (data && data.updatedAt) || null,
-      metadata: (data && data.media && data.media.metadata) || {},
-      files: audioFiles.map((f) => ({
+      updatedAt: data.updatedAt || null,
+      metadata: isObject(data.media.metadata) ? data.media.metadata : {},
+      files: data.media.audioFiles.filter(isObject).map((f) => ({
         path: (f.metadata && (f.metadata.path || f.metadata.filename)) || null,
         codec: f.codec || null,
         ...fileBitrateKbps(f),
@@ -165,4 +192,9 @@ class AbsClient {
   }
 }
 
-module.exports = { AbsClient, PAGE_SIZE, metadataKey, tracksFilter, fileBitrateKbps };
+/** @param {unknown} v */
+function asArray(v) {
+  return Array.isArray(v) ? v : [];
+}
+
+module.exports = { AbsClient, UnexpectedResponseError, PAGE_SIZE, metadataKey, tracksFilter, fileBitrateKbps };

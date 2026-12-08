@@ -1,14 +1,45 @@
 'use strict';
 
 const fs = require('fs');
+const nodePath = require('path');
 
 /**
  * Shared JSON persistence for the state files in /data.
  *
- * Writes are atomic (temp file + rename) so a kill mid-write can't leave a
- * truncated file. An unreadable file is moved aside to `<path>.corrupt-<ts>`
- * instead of being silently overwritten, so nothing is lost without a trace.
+ * Writes are atomic and durable: temp file, fsync, rename, fsync of the
+ * directory, so neither a kill mid-write nor a power loss can leave a
+ * truncated or empty file. A file that can't be parsed is moved aside to
+ * `<path>.corrupt-<ts>` instead of being silently overwritten. A file that
+ * exists but can't be *read* (permissions, I/O error) is not touched: that
+ * raises a PersistError, because starting with empty state would silently
+ * redo work the file records.
  */
+
+/** A state file exists but can't be read, or a state path can't be written. */
+class PersistError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'PersistError';
+  }
+}
+
+/**
+ * Rename a state file out of the way so it is kept for inspection.
+ * @param {string} path
+ * @param {string} suffix e.g. "corrupt" → `<path>.corrupt-<ts>`
+ * @param {string} reason why, for the log line
+ * @param {(msg: string) => void} log
+ * @param {string} label human-readable name used in log lines
+ */
+function moveAside(path, suffix, reason, log, label) {
+  const aside = `${path}.${suffix}-${Date.now()}`;
+  try {
+    fs.renameSync(path, aside);
+    log(`WARNING: ${label} ${path} ${reason}; moved to ${aside} and starting fresh`);
+  } catch (renameError) {
+    log(`WARNING: ${label} ${path} ${reason} and could not be moved aside: ${renameError.message}`);
+  }
+}
 
 /**
  * Read a JSON object from disk.
@@ -16,23 +47,43 @@ const fs = require('fs');
  * @param {(msg: string) => void} log
  * @param {string} label human-readable name used in log lines (e.g. "failure file")
  * @returns {object | null} the parsed object, or null if there is no file,
- *   persistence is disabled, or the file was unreadable (and moved aside)
+ *   persistence is disabled, or the file was unparseable (and moved aside)
+ * @throws {PersistError} when the file exists but can't be read
  */
 function loadJson(path, log, label) {
-  if (!path || !fs.existsSync(path)) return null;
+  if (!path) return null;
+  let text;
   try {
-    const data = JSON.parse(fs.readFileSync(path, 'utf8'));
+    text = fs.readFileSync(path, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw new PersistError(`${label} ${path} exists but can't be read (${error.message}); fix its permissions or remove it`);
+  }
+  try {
+    const data = JSON.parse(text);
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('not a JSON object');
     return data;
   } catch (error) {
-    const aside = `${path}.corrupt-${Date.now()}`;
-    try {
-      fs.renameSync(path, aside);
-      log(`WARNING: ${label} ${path} is unreadable (${error.message}); moved to ${aside} and starting fresh`);
-    } catch (renameError) {
-      log(`WARNING: ${label} ${path} is unreadable (${error.message}) and could not be moved aside: ${renameError.message}`);
-    }
+    moveAside(path, 'corrupt', `is unreadable (${error.message})`, log, label);
     return null;
+  }
+}
+
+/**
+ * fsync a directory so a rename inside it survives a power loss. Some
+ * filesystems refuse to open or sync a directory; that only weakens
+ * durability, so errors are ignored.
+ * @param {string} dir
+ */
+function syncDir(dir) {
+  let fd;
+  try {
+    fd = fs.openSync(dir, 'r');
+    fs.fsyncSync(fd);
+  } catch {
+    // Best effort
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -43,19 +94,50 @@ function loadJson(path, log, label) {
  * @param {object} data
  * @param {(msg: string) => void} log
  * @param {string} label human-readable name used in log lines (e.g. "failure counts")
+ * @param {{ durable?: boolean }} [options] durable (default true) fsyncs the
+ *   data and the directory; turn it off for throwaway files on tmpfs
  * @returns {boolean} true if the file was written
  */
-function saveJsonAtomic(path, data, log, label) {
+function saveJsonAtomic(path, data, log, label, { durable = true } = {}) {
   if (!path) return false;
   const tmp = `${path}.tmp`;
+  let fd;
   try {
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+    fd = fs.openSync(tmp, 'w');
+    fs.writeSync(fd, JSON.stringify(data, null, 2));
+    if (durable) fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
     fs.renameSync(tmp, path);
+    if (durable) syncDir(nodePath.dirname(path));
     return true;
   } catch (error) {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* already failing */ }
+    }
     log(`Warning: failed to save ${label} to ${path}: ${error.message}`);
     return false;
   }
 }
 
-module.exports = { loadJson, saveJsonAtomic };
+/**
+ * Prove a state path can be written before relying on it: creates and
+ * removes a probe file next to it, and checks an existing file is readable
+ * and writable. Catches a /data that isn't mounted on a read-only root, a
+ * wrong owner, or an SELinux denial at startup instead of on every save.
+ * @param {string} path
+ * @param {string} label name of the setting, for the error
+ * @throws {PersistError}
+ */
+function assertWritable(path, label) {
+  const probe = `${path}.probe-${process.pid}`;
+  try {
+    fs.writeFileSync(probe, '');
+    fs.unlinkSync(probe);
+    if (fs.existsSync(path)) fs.accessSync(path, fs.constants.R_OK | fs.constants.W_OK);
+  } catch (error) {
+    throw new PersistError(`${label} ${path} is not writable (${error.message}); mount a writable directory there (owned by uid 1000) or unset ${label}`);
+  }
+}
+
+module.exports = { loadJson, saveJsonAtomic, moveAside, assertWritable, PersistError };

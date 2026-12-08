@@ -94,3 +94,17 @@
 - [x] README + plan.md drift, housekeeping section
 - [x] Verify: lint, tests, startup smoke test
 - [x] Branch, push, open PR
+
+## Boundary audit (Dec 2026)
+
+- [x] Repro script for each finding against `main`
+- [x] `src/persist.js`: fsync, read vs parse errors, writability probe, move-aside helper + tests
+- [x] `src/scan-cache.js`: unsupported version moved aside, null `updatedAt`, `pendingEmbeds`, `flush()` result + tests
+- [x] `src/failures.js`: dirty flag + `flush()` + test
+- [x] `src/log.js`: error classification (refused / no answer / busy / not found / transient) + tests
+- [x] `src/abs-client.js`: response shape validation, `maxRedirects: 0` + tests
+- [x] `src/config.js`: path collisions, `HTTP_TIMEOUT_MS` bound, `TZ` warning + tests
+- [x] `src/converter.js`: write-ahead encode/embed intent, uncertain starts, busy 400, transient/404 outcome checks, restore validation, torn conversion-log line + tests
+- [x] `index.js`: startup probe, load errors exit 1, monotonic heartbeat, failures flush; `healthcheck.js` monotonic
+- [x] Docs: CONFIGURATION.md failure/restart behaviour
+- [x] Verify: lint, tests, repro script against the branch

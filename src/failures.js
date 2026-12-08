@@ -22,9 +22,14 @@ class FailureTracker {
     this.log = log;
     /** @type {Map<string, { title: string | null, count: number, metadataKey: string | null }>} */
     this.entries = new Map();
+    /** True after a failed save, so flush() retries it */
+    this.dirty = false;
   }
 
-  /** Load persisted state. A corrupt file is moved aside instead of being silently overwritten. */
+  /**
+   * Load persisted state. A corrupt file is moved aside instead of being silently overwritten.
+   * @throws {import('./persist').PersistError} when the file exists but can't be read
+   */
   load() {
     const data = loadJson(this.path, this.log, 'failure file');
     if (!data) return;
@@ -39,7 +44,13 @@ class FailureTracker {
 
   /** Persist atomically so a kill mid-write can't leave a truncated file. */
   save() {
-    saveJsonAtomic(this.path, Object.fromEntries(this.entries), this.log, 'failure counts');
+    if (!this.path) return;
+    this.dirty = !saveJsonAtomic(this.path, Object.fromEntries(this.entries), this.log, 'failure counts');
+  }
+
+  /** Retry a save that failed earlier (e.g. disk full). Cheap when nothing is outstanding. */
+  flush() {
+    if (this.dirty) this.save();
   }
 
   /**

@@ -1,7 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
-const { loadJson, saveJsonAtomic } = require('./persist');
+const { loadJson, saveJsonAtomic, moveAside } = require('./persist');
 
 /** Single-file books found to need nothing */
 const SINGLE_FILE = 'singleFile';
@@ -18,15 +18,21 @@ const ENCODED = 'encoded';
  * trusting the `encoded` record blindly.
  */
 const PENDING_ENCODES = 'pendingEncodes';
-const NAMESPACES = [SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES];
+/**
+ * Metadata embeds started but not yet judged → the converter's pending
+ * entry. ABS doesn't re-read tags after an embed, so without this a restart
+ * mid-embed would see the old tags and embed again.
+ */
+const PENDING_EMBEDS = 'pendingEmbeds';
+const NAMESPACES = [SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES, PENDING_EMBEDS];
 /**
  * Namespaces still valid after a settings change: each `encoded` entry carries
  * the kbps it was encoded at, and the guard compares that with the current
- * target; a pending encode is a fact about Audiobookshelf, not about settings.
+ * target; pending work is a fact about Audiobookshelf, not about settings.
  */
-const SETTINGS_INDEPENDENT = [ENCODED, PENDING_ENCODES];
+const SETTINGS_INDEPENDENT = [ENCODED, PENDING_ENCODES, PENDING_EMBEDS];
 /** Namespaces whose values are plain objects; the others hold a number or string */
-const OBJECT_VALUED = [PENDING_ENCODES];
+const OBJECT_VALUED = [PENDING_ENCODES, PENDING_EMBEDS];
 
 const FILE_VERSION = 1;
 
@@ -65,7 +71,8 @@ function scanFingerprint(config) {
  * File layout:
  *   { "version": 1, "fingerprint": "<hex>", "singleFile": { id: updatedAt },
  *     "skippedM4b": { id: updatedAt }, "encoded": { id: kbps },
- *     "pendingEncodes": { id: { title, startedAt, requestedKbps, ... } } }
+ *     "pendingEncodes": { id: { title, startedAt, requestedKbps, ... } },
+ *     "pendingEmbeds": { id: { title, startedAt, differences, ... } } }
  *
  * Objects are compared by identity in set(), so setting an object always
  * marks the cache dirty; callers store a fresh copy, never a live object.
@@ -84,16 +91,17 @@ class ScanCache {
   }
 
   /**
-   * Load persisted state. A file in an unknown format version is discarded;
+   * Load persisted state. A file in an unknown format version (e.g. written
+   * by a newer release before a downgrade) is moved aside, not overwritten;
    * one written under different settings keeps only the settings-independent
-   * namespaces. Either way the file is replaced on the next flush.
+   * namespaces and is replaced on the next flush.
+   * @throws {import('./persist').PersistError} when the file exists but can't be read
    */
   load() {
     const data = loadJson(this.path, this.log, 'scan cache file');
     if (!data) return;
     if (data.version !== FILE_VERSION) {
-      this.log(`Scan cache ${this.path} has unsupported version ${data.version}, starting fresh`);
-      this.dirty = true;
+      moveAside(this.path, 'unsupported', `has unsupported version ${data.version}`, this.log, 'scan cache file');
       return;
     }
     let namespaces = NAMESPACES;
@@ -114,17 +122,18 @@ class ScanCache {
   }
 
   /**
-   * True if the item was checked at exactly this `updatedAt`.
+   * True if the item was checked at exactly this `updatedAt`. An unknown
+   * `updatedAt` is never current: it couldn't tell a changed book apart.
    * @param {string} ns SINGLE_FILE or SKIPPED_M4B
    * @param {string} itemId
-   * @param {number | string} updatedAt
+   * @param {number | string | null} updatedAt
    */
   isCurrent(ns, itemId, updatedAt) {
-    return this.maps[ns].get(itemId) === updatedAt;
+    return updatedAt != null && this.maps[ns].get(itemId) === updatedAt;
   }
 
   /**
-   * @param {string} ns SINGLE_FILE, SKIPPED_M4B, ENCODED or PENDING_ENCODES
+   * @param {string} ns a namespace constant
    * @param {string} itemId
    * @returns {number | string | object | undefined}
    */
@@ -135,13 +144,14 @@ class ScanCache {
   /**
    * Remember that the item needed nothing at this `updatedAt` (SINGLE_FILE,
    * SKIPPED_M4B), was encoded at this kbps (ENCODED), or has an encode
-   * awaiting its outcome (PENDING_ENCODES, a plain object).
-   * @param {string} ns SINGLE_FILE, SKIPPED_M4B, ENCODED or PENDING_ENCODES
+   * awaiting its outcome (PENDING_ENCODES / PENDING_EMBEDS, a plain object).
+   * A null or undefined value (e.g. an item without `updatedAt`) is ignored.
+   * @param {string} ns a namespace constant
    * @param {string} itemId
-   * @param {number | string | object} value
+   * @param {number | string | object | null} value
    */
   set(ns, itemId, value) {
-    if (this.maps[ns].get(itemId) === value) return;
+    if (value == null || this.maps[ns].get(itemId) === value) return;
     this.maps[ns].set(itemId, value);
     this.dirty = true;
   }
@@ -157,19 +167,25 @@ class ScanCache {
 
   /**
    * Forget an item so the next scan inspects it again.
-   * @param {string} ns SINGLE_FILE, SKIPPED_M4B, ENCODED or PENDING_ENCODES
+   * @param {string} ns a namespace constant
    * @param {string} itemId
    */
   delete(ns, itemId) {
     if (this.maps[ns].delete(itemId)) this.dirty = true;
   }
 
-  /** Write the cache if it changed since the last flush. Safe to call often. */
+  /**
+   * Write the cache if it changed since the last flush. Safe to call often.
+   * @returns {boolean} false only if a write was needed and failed (it is
+   *   retried on the next flush); true when saved, unchanged or in-memory
+   */
   flush() {
-    if (!this.dirty || !this.path) return;
+    if (!this.dirty || !this.path) return true;
     const data = { version: FILE_VERSION, fingerprint: this.fingerprint };
     for (const ns of NAMESPACES) data[ns] = Object.fromEntries(this.maps[ns]);
-    if (saveJsonAtomic(this.path, data, this.log, 'scan cache')) this.dirty = false;
+    if (!saveJsonAtomic(this.path, data, this.log, 'scan cache')) return false;
+    this.dirty = false;
+    return true;
   }
 }
 
@@ -183,4 +199,4 @@ function isValidValue(ns, value) {
   return typeof value === 'number' || typeof value === 'string';
 }
 
-module.exports = { ScanCache, scanFingerprint, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES };
+module.exports = { ScanCache, scanFingerprint, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES, PENDING_EMBEDS };

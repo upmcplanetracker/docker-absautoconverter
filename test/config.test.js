@@ -104,3 +104,22 @@ test('CODEC is lower-cased; CODEC=copy disables CONVERT_SINGLE_FILES', () => {
   assert.equal(config.convertNonM4b, true);
   assert.match(warnings.join('\n'), /CONVERT_SINGLE_FILES has no effect with CODEC=copy/);
 });
+
+test('two state settings naming one file are rejected', () => {
+  assert.throws(
+    () => loadConfig({ ...base, FAILURE_PERSIST_PATH: '/data/state.json', SCAN_CACHE_PATH: '/data/../data/state.json' }),
+    /FAILURE_PERSIST_PATH and SCAN_CACHE_PATH must be different files/,
+  );
+  assert.throws(() => loadConfig({ ...base, CONVERSION_LOG_PATH: '/tmp/abs-autoconverter-health.json' }), /CONVERSION_LOG_PATH and HEALTH_FILE/);
+  loadConfig({ ...base, FAILURE_PERSIST_PATH: '/data/failures.json', SCAN_CACHE_PATH: '/data/scan-cache.json' });
+});
+
+test('HTTP_TIMEOUT_MS must fit a Node timer', () => {
+  assert.throws(() => loadConfig({ ...base, HTTP_TIMEOUT_MS: '99999999999' }), /HTTP_TIMEOUT_MS must be an integer between 1000 and 2147483647/);
+  assert.equal(loadConfig({ ...base, HTTP_TIMEOUT_MS: '2147483647' }).config.httpTimeoutMs, 2147483647);
+});
+
+test('an unknown TZ is warned about', () => {
+  assert.deepEqual(loadConfig({ ...base, TZ: 'America/New_York' }).warnings, []);
+  assert.match(loadConfig({ ...base, TZ: 'America/NewYork' }).warnings.join('\n'), /TZ "America\/NewYork" is not a time zone Node knows/);
+});
