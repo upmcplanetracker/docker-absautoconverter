@@ -731,7 +731,7 @@ class Converter {
 
           const sourceKbps = media.sourceKbpsOf(files);
           const kbps = media.multiFileBitrate(this.config, sourceKbps);
-          log(`Starting conversion: ${item.title} (${files.length} files, source ${sourceKbps ? sourceKbps + 'k' : 'unknown'} -> ${this.describeTarget(kbps)})`);
+          log(`Starting conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${files.length} files, source ${sourceKbps ? sourceKbps + 'k' : 'unknown'} -> ${this.describeTarget(kbps)})`);
           if (await this.startEncode(libraryId, item, kbps, files, false)) {
             slots--;
             started++;
@@ -813,7 +813,7 @@ class Converter {
           if (decision.convert) {
             if (slots <= 0) continue; // no free slot, pick it up next cycle
             const kbps = media.singleFileBitrate(config, file.bitrateKbps);
-            log(`Starting single-file conversion: ${item.title} (${codec} @ ${sourceText} -> ${this.describeTarget(kbps)})`);
+            log(`Starting single-file conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${codec} @ ${sourceText} -> ${this.describeTarget(kbps)})`);
             if (await this.startEncode(libraryId, item, kbps, files, true)) {
               slots--;
               started++;
@@ -831,7 +831,7 @@ class Converter {
               continue;
             }
             if (!canEmbed()) continue; // embed queue full, pick it up next cycle
-            log(`Starting metadata embed: ${item.title} (differs in: ${differences.join(', ')})`);
+            log(`Starting metadata embed${this.failures.attemptLabel(item.id)}: ${item.title} (differs in: ${differences.join(', ')})`);
             if (await this.startEmbed(libraryId, item, differences)) {
               embedsInFlight++;
               embedsStarted++;

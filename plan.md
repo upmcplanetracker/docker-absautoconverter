@@ -311,3 +311,10 @@ reason: `Single-file skip: <title> (aac @ 64k) — single audio file, already m4
 within target 64k (+10% tolerance), nothing to do`. Cached books stay silent on
 later cycles (deliberately: no per-cycle summary), and the scan cache format is
 unchanged.
+## Show the try number on retries (Dec 2026)
+
+Failures were logged as `Conversion failed for "X" (1/3)` but the next
+`Starting …` line didn't say it was a retry. Start lines now read
+`Starting single-file conversion (Try 2/3): X (…)` when the book has earlier
+failures; a first attempt is unchanged. The count comes from the existing
+failure tracker, so it resets when the book's metadata changes or it succeeds.

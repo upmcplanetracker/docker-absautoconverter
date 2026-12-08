@@ -74,3 +74,12 @@ test('a failed save is retried by flush()', (t) => {
   assert.equal(tracker.dirty, false);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).a.count, 1);
 });
+
+test('attemptLabel is empty on a first attempt and counts retries', () => {
+  const tracker = make(null);
+  assert.equal(tracker.attemptLabel('li1'), '');
+  tracker.record('li1', 'Book', 'k1');
+  assert.equal(tracker.attemptLabel('li1'), ' (Try 2/2)');
+  tracker.clear('li1');
+  assert.equal(tracker.attemptLabel('li1'), '');
+});
