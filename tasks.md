@@ -129,3 +129,9 @@
 - [x] `FailureTracker.attemptLabel` (empty on a first attempt, ` (Try N/MAX)` after failures) + test
 - [x] Used in the "Starting conversion", "Starting single-file conversion" and "Starting metadata embed" lines + test
 - [x] lint + full test run
+
+## Quiet idle cycles
+
+- [x] Cycle with nothing started logs `No audiobooks to convert` instead of `Conversion cycle complete: 0 …`; drop `No multi-file audiobooks`
+- [x] Tests: idle cycle, new-but-skipped books (reason then the idle line), busy cycle still shows counts
+- [x] lint + full test run

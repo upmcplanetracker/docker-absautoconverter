@@ -174,6 +174,11 @@ class Converter {
       embedsStarted = result.embedsStarted;
     }
 
+    // Books checked and skipped this cycle already logged their reasons above
+    if (started === 0 && embedsStarted === 0) {
+      this.log('No audiobooks to convert');
+      return;
+    }
     const embedText = this.config.embedMetadata ? `, ${embedsStarted} metadata embed(s)` : '';
     this.log(`Conversion cycle complete: ${started} conversion(s)${embedText} started`);
   }
@@ -705,8 +710,7 @@ class Converter {
       const log = this.logFor(libraryId);
       let busy = 0;
       let blocked = 0;
-      for await (const { page, items } of this.libraryPages(libraryId, 'multi', log)) {
-        if (page === 0 && items.length === 0) log('No multi-file audiobooks');
+      for await (const { items } of this.libraryPages(libraryId, 'multi', log)) {
 
         for (const item of items) {
           if (slots <= 0) break;
