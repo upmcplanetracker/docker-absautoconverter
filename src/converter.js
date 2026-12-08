@@ -839,7 +839,7 @@ class Converter {
             continue;
           }
 
-          const reasons = [];
+          const reasons = ['single audio file'];
           if (decision.alreadyEncoded) reasons.push(`already encoded at ${this.scanCache.get(ENCODED, item.id)}k by this converter`);
           if (config.convertNonM4b && decision.isM4b) reasons.push('already m4b');
           if (config.convertSingleFiles && decision.targetKbps) {
@@ -847,7 +847,7 @@ class Converter {
             else if (!decision.aboveTarget) reasons.push(`within target ${decision.targetKbps}k (+10% tolerance)`);
           }
           if (config.embedMetadata) reasons.push('embedded tags match Audiobookshelf');
-          log(`Single-file skip: ${item.title} (${codec} @ ${sourceText}) — ${reasons.join(', ') || 'no single-file option applies'}, nothing to do`);
+          log(`Single-file skip: ${item.title} (${codec} @ ${sourceText}) — ${reasons.join(', ')}, nothing to do`);
           this.scanCache.set(SINGLE_FILE, item.id, item.updatedAt);
         }
 
