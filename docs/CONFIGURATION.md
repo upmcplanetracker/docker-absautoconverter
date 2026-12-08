@@ -57,6 +57,7 @@ The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_
 | `EMBED_METADATA` | `false` | Embed ABS metadata into single-file books whose tags differ |
 | `DO_NOT_MERGE_M4B` | `false` | Skip multi-file books that contain an `.m4b` part |
 | `LOG_PROGRESS` | `true` | Log live progress and completions via ABS's Socket.IO feed |
+| `PRUNE_DELETED` | `true` | At the end of every cycle, forget cache and failure entries for books no longer in ABS (a few list requests; reported in the cycle summary). Books ABS only marks as missing are still listed, so they are kept |
 | `HTTP_TIMEOUT_MS` | `30000` | Timeout for each ABS API request (max `2147483647`) |
 | `SINGLE_FILE_CHECK_BUDGET` | `500` | Max single-file books inspected per cycle |
 | `MAX_PENDING_EMBEDS` | `10` | Max metadata embeds queued in ABS at once |

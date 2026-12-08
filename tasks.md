@@ -135,3 +135,11 @@
 - [x] Cycle with nothing started logs `No audiobooks to convert` instead of `Conversion cycle complete: 0 …`; drop `No multi-file audiobooks`
 - [x] Tests: idle cycle, new-but-skipped books (reason then the idle line), busy cycle still shows counts
 - [x] lint + full test run
+
+## Prune deleted books
+
+- [x] `PRUNE_DELETED` (default true) in config, describeConfig, docs table, Compose, Quadlet + tests
+- [x] `AbsClient.listItemIds` (unfiltered, no title requirement) + test
+- [x] `Converter.pruneDeleted` at the end of each cycle; skipped on listing error, empty listing, or in-flight books + tests
+- [x] Result added to the cycle summary line (`pruned N deleted book(s)`) + tests
+- [x] lint + full test run

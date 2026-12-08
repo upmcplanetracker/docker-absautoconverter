@@ -127,7 +127,7 @@ test('an unknown TZ is warned about', () => {
 test('every boolean setting accepts true/1/yes/on and false/0/no/off in any case', () => {
   const settings = {
     RUN_ON_START: 'runOnStart', CONVERT_SINGLE_FILES: 'convertSingleFiles', CONVERT_NON_M4B: 'convertNonM4b',
-    EMBED_METADATA: 'embedMetadata', DO_NOT_MERGE_M4B: 'doNotMergeM4b', LOG_PROGRESS: 'logProgress',
+    EMBED_METADATA: 'embedMetadata', DO_NOT_MERGE_M4B: 'doNotMergeM4b', LOG_PROGRESS: 'logProgress', PRUNE_DELETED: 'pruneDeleted',
   };
   // BITRATE_CAP keeps CONVERT_SINGLE_FILES from being switched off as pointless
   const env = { ...base, BITRATE_CAP: '64k' };
@@ -139,4 +139,8 @@ test('every boolean setting accepts true/1/yes/on and false/0/no/off in any case
     for (const value of falsy) assert.equal(loadConfig({ ...env, [name]: value }).config[key], false, `${name}=${JSON.stringify(value)}`);
     assert.throws(() => loadConfig({ ...env, [name]: 'maybe' }), new RegExp(name));
   }
+});
+
+test('PRUNE_DELETED defaults to on', () => {
+  assert.equal(loadConfig(base).config.pruneDeleted, true);
 });
