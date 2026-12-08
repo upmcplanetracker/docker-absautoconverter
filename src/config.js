@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const nodePath = require('path');
 const cron = require('node-cron');
 
 class ConfigError extends Error {
@@ -11,6 +12,9 @@ class ConfigError extends Error {
     this.errors = errors;
   }
 }
+
+/** Largest delay Node timers accept; above it Node silently uses 1 ms */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 const TRUE_VALUES = ['true', '1', 'yes', 'on'];
 const FALSE_VALUES = ['false', '0', 'no', 'off', ''];
@@ -39,11 +43,12 @@ function loadConfig(env, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) 
     return false;
   };
 
-  const int = (name, fallback, min) => {
+  const int = (name, fallback, min, max = Number.MAX_SAFE_INTEGER) => {
     const value = raw(name);
     if (value === '') return fallback;
-    if (!/^\d+$/.test(value) || Number(value) < min) {
-      errors.push(`${name} must be an integer >= ${min} (got "${value}")`);
+    if (!/^\d+$/.test(value) || Number(value) < min || Number(value) > max) {
+      const range = max === Number.MAX_SAFE_INTEGER ? `>= ${min}` : `between ${min} and ${max}`;
+      errors.push(`${name} must be an integer ${range} (got "${value}")`);
       return fallback;
     }
     return Number(value);
@@ -136,15 +141,48 @@ function loadConfig(env, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) 
     convertSingleFiles,
     convertNonM4b: bool('CONVERT_NON_M4B'),
     doNotMergeM4b: bool('DO_NOT_MERGE_M4B'),
-    httpTimeoutMs: int('HTTP_TIMEOUT_MS', 30000, 1000),
+    httpTimeoutMs: int('HTTP_TIMEOUT_MS', 30000, 1000, MAX_TIMER_MS),
     singleFileCheckBudget: int('SINGLE_FILE_CHECK_BUDGET', 500, 1),
     maxPendingEmbeds: int('MAX_PENDING_EMBEDS', 10, 1),
     healthMaxCycleMinutes: int('HEALTH_MAX_CYCLE_MINUTES', 180, 1),
     healthFile: path('HEALTH_FILE') || '/tmp/abs-autoconverter-health.json',
   };
 
+  // Two settings naming one file overwrite each other's state
+  const statePaths = [
+    ['FAILURE_PERSIST_PATH', config.failurePersistPath],
+    ['SCAN_CACHE_PATH', config.scanCachePath],
+    ['CONVERSION_LOG_PATH', config.conversionLogPath],
+    ['HEALTH_FILE', config.healthFile],
+  ].filter(([, p]) => p);
+  const seen = new Map();
+  for (const [name, p] of statePaths) {
+    const resolved = nodePath.resolve(p);
+    if (seen.has(resolved)) errors.push(`${seen.get(resolved)} and ${name} must be different files (both are ${p})`);
+    else seen.set(resolved, name);
+  }
+
+  // An unknown zone makes Node fall back to UTC without a word
+  const tz = raw('TZ');
+  if (tz && !isKnownTimeZone(tz)) {
+    warnings.push(`TZ "${tz}" is not a time zone Node knows; the schedule and log times use UTC instead`);
+  }
+
   if (errors.length > 0) throw new ConfigError(errors);
   return { config: Object.freeze(config), warnings };
+}
+
+/**
+ * Whether Node's ICU recognises a time zone name such as "America/New_York".
+ * @param {string} tz
+ */
+function isKnownTimeZone(tz) {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

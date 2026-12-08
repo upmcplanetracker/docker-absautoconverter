@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const axios = require('axios');
-const { AbsClient, tracksFilter, metadataKey, fileBitrateKbps } = require('../src/abs-client');
+const { AbsClient, UnexpectedResponseError, tracksFilter, metadataKey, fileBitrateKbps } = require('../src/abs-client');
 
 /** axios instance whose adapter records requests instead of sending them */
 function recordingHttp(responseData = {}) {
@@ -109,4 +109,21 @@ test('listItems decides hasMore from the raw page and total, not the filtered it
   assert.equal((await run({ results: full, total: 300 }, 2)).hasMore, false); // 300 = exactly 3 pages
   assert.equal((await run({ results: full })).hasMore, true); // no total: a full page may have a successor
   assert.equal((await run({ results: full.slice(0, 40), total: 40 })).hasMore, false);
+});
+
+test('bodies of the wrong shape are errors, not empty results', async () => {
+  const html = '<html>Sign in</html>';
+  const client = new AbsClient({}, recordingHttp(html).http);
+  for (const call of [() => client.getTasks(), () => client.listItems('l', 'single', 0), () => client.listLibraries(), () => client.getItemDetails('i')]) {
+    await assert.rejects(call(), (error) => error instanceof UnexpectedResponseError && error.code === 'EBADRESPONSE');
+  }
+  const noAudio = new AbsClient({}, recordingHttp({ id: 'i', media: { metadata: {} } }).http);
+  await assert.rejects(noAudio.getItemDetails('i'), UnexpectedResponseError);
+  const odd = new AbsClient({}, recordingHttp({ tasks: [null, { action: 5 }, { action: 'encode-m4b', data: { libraryItemId: 'x' } }] }).http);
+  assert.equal((await odd.getTasks()).activeCount, 1);
+});
+
+test('redirects are not followed', () => {
+  const client = new AbsClient({ domain: 'http://abs', token: 't', httpTimeoutMs: 1000 });
+  assert.equal(client.http.defaults.maxRedirects, 0);
 });

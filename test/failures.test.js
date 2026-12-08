@@ -60,3 +60,17 @@ test('clear removes the entry', () => {
   tracker.clear('li1');
   assert.equal(tracker.isBlocked('li1', 'k1'), false);
 });
+
+test('a failed save is retried by flush()', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'abs-fail-'));
+  const file = path.join(dir, 'failures.json');
+  const tracker = new FailureTracker({ path: file, maxFailures: 3, log: () => {} });
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); });
+  tracker.record('a', 'A', 'k');
+  assert.equal(tracker.dirty, true);
+  t.mock.method(fs, 'renameSync', rename);
+  tracker.flush();
+  assert.equal(tracker.dirty, false);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).a.count, 1);
+});

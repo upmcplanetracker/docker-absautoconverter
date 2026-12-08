@@ -8,7 +8,7 @@ const { ScanCache, scanFingerprint } = require('./src/scan-cache');
 const { ProgressFeed } = require('./src/progress-feed');
 const { Converter } = require('./src/converter');
 const { log, formatTimestamp, describeError } = require('./src/log');
-const { saveJsonAtomic } = require('./src/persist');
+const { saveJsonAtomic, assertWritable, PersistError } = require('./src/persist');
 
 const HEARTBEAT_INTERVAL_MS = 30 * 1000;
 const SHUTDOWN_GRACE_MS = 20 * 1000;
@@ -27,10 +27,37 @@ try {
   throw error;
 }
 
+/**
+ * Refuse to start rather than run without the state the settings ask for:
+ * an unwritable /data, or a state file that exists but can't be read, would
+ * otherwise mean silently redoing work after the next restart.
+ * @param {() => void} step
+ */
+function orExit(step) {
+  try {
+    step();
+  } catch (error) {
+    if (!(error instanceof PersistError)) throw error;
+    log(`ERROR: ${error.message}`);
+    process.exit(1);
+  }
+}
+
+orExit(() => {
+  for (const [name, path] of [
+    ['FAILURE_PERSIST_PATH', config.failurePersistPath],
+    ['SCAN_CACHE_PATH', config.scanCachePath],
+    ['CONVERSION_LOG_PATH', config.conversionLogPath],
+    ['HEALTH_FILE', config.healthFile],
+  ]) {
+    if (path) assertWritable(path, name);
+  }
+});
+
 const failures = new FailureTracker({ path: config.failurePersistPath, maxFailures: config.maxConversionFailures, log });
-failures.load();
+orExit(() => failures.load());
 const scanCache = new ScanCache({ path: config.scanCachePath, fingerprint: scanFingerprint(config), log });
-scanCache.load();
+orExit(() => scanCache.load());
 const converter = new Converter({ config, client: new AbsClient(config), failures, scanCache, log });
 
 const progressFeed = config.logProgress
@@ -54,6 +81,8 @@ if (progressFeed) progressFeed.start();
 
 /** Start time of the running cycle, or null when idle. */
 let cycleStartedAt = null;
+/** monotonicMs() when the running cycle started, or null when idle. */
+let cycleStartedMono = null;
 /** Promise of the running cycle, so shutdown can wait for it. */
 let currentCycle = null;
 let shuttingDown = false;
@@ -70,11 +99,13 @@ function runCycle(reason) {
     return currentCycle;
   }
   cycleStartedAt = new Date();
+  cycleStartedMono = monotonicMs();
   currentCycle = converter.runCycle()
     .catch((error) => log(`Unhandled error in conversion cycle: ${describeError(error)}`))
     .then(logNextRun)
     .finally(() => {
       cycleStartedAt = null;
+      cycleStartedMono = null;
       currentCycle = null;
       writeHeartbeat();
     });
@@ -82,16 +113,30 @@ function runCycle(reason) {
 }
 
 /**
+ * CLOCK_MONOTONIC in ms. It is system-wide on Linux, so healthcheck.js (a
+ * separate process in the same container) can compare against it, and NTP
+ * steps of the wall clock don't move it.
+ */
+function monotonicMs() {
+  return Number(process.hrtime.bigint() / 1000000n);
+}
+
+/**
  * Heartbeat for healthcheck.js: proves the event loop is alive and exposes
  * how long the current cycle has been running. Written atomically (temp file
- * + rename), so the health check never reads a half-written file.
+ * + rename), so the health check never reads a half-written file; not
+ * fsynced, since it lives on tmpfs and is rewritten every 30 s. `mono` and
+ * `cycleStartedMono` are monotonic; `ts`/`cycleStartedAt` are wall-clock,
+ * for humans and older health checks.
  */
 function writeHeartbeat() {
   saveJsonAtomic(config.healthFile, {
     ts: Date.now(),
+    mono: monotonicMs(),
     cycleStartedAt: cycleStartedAt ? cycleStartedAt.getTime() : null,
+    cycleStartedMono,
     maxCycleMs: config.healthMaxCycleMinutes * 60 * 1000,
-  }, log, 'health file');
+  }, log, 'health file', { durable: false });
 }
 
 writeHeartbeat();
@@ -110,8 +155,9 @@ if (config.runOnStart) runCycle('startup');
 
 /**
  * Stop scheduling, give a running cycle a short grace period, then exit.
- * Pending outcomes are in memory only; failure counts are already persisted,
- * and the scan cache is flushed here in case the cycle was cut short.
+ * Starts and outcomes are already saved as they happen (with SCAN_CACHE_PATH
+ * set); the scan cache and any failure count whose save failed are flushed
+ * here in case the cycle was cut short.
  * @param {string} signal
  */
 async function shutdown(signal) {
@@ -126,6 +172,7 @@ async function shutdown(signal) {
     await Promise.race([currentCycle, timeout]);
   }
   scanCache.flush();
+  failures.flush();
   process.exit(0);
 }
 

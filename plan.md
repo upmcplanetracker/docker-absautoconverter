@@ -100,7 +100,7 @@ looked like they needed work.
 
 **Known limit.** If the container stops while an encode is running and that
 encode then fails, the `encoded` entry remains and the book is not retried.
-Remove its id from `encoded` in the scan cache file to retry it.
+Remove its id from `encoded` in the scan cache file to retry it. (Fixed since: pending encodes are saved and re-judged after a restart; see "Review fixes" and "Boundary audit".)
 
 ## Encode progress, library labels, dependency refresh
 
@@ -224,3 +224,70 @@ hardening and documentation drift.
 - README: housekeeping section (conversion log growth, `*.corrupt-*` files, container log rotation), `HEALTH_FILE` in the env table, `/data` covers all three state files, Node 26, module layout, internal `DOMAIN` advice, restart behaviour of pending encodes
 - `docker-compose.yml` / Quadlet list every setting the README documents (optional ones commented)
 - Packaging section above is historical; current base is `node:26-alpine` and images are `linux/amd64` + `linux/arm64`
+
+## Boundary audit (Dec 2026)
+
+Every place the process touches the outside world (state files, the ABS API
+and socket, clocks, env vars, restarts) was traced for inputs or
+interruptions that cause silent data loss, a crash, or duplicate work on
+retry. Each row below was reproduced against `main` (`#` = repro number) or
+read from the code (`code`). ABS behaviour was checked against its source:
+the encode task is registered before the 200, `POST /api/items/:id/scan`
+blocks until the rescan ends, a missing item is 404, a library-root item's
+rescan is 500, and a second encode/embed for a busy item is
+`400 "... already processing"`.
+
+### Restarts and interrupted runs
+
+| # | Problem | Effect | Fix |
+|---|---------|--------|-----|
+| 1 | `encoded` / `pendingEncodes` are saved only at the end of a cycle. A kill mid-cycle (OOM at 256m, `HealthOnFailure=kill`, SIGKILL after the stop timeout, power loss) after ABS accepted an encode loses both | Encode untracked; a single-file book with a stale ABS bitrate is re-encoded (the loop `encoded` exists to stop) | Write-ahead: the pending entry and `encoded` record are flushed **before** the POST; outcomes flush as they resolve. If the intent can't be saved, the encode is not started |
+| 2 | Encode POST times out / connection resets after ABS accepted it | Logged as an error, nothing tracked; re-encoded once ABS reports the stale bitrate | Errors are classified. A definite refusal (4xx, 500, 3xx, connection refused/DNS) drops the intent; no answer (timeout, reset, 502/503/504) keeps it as an *uncertain* pending entry that is judged like any other. An uncertain entry that turns out not converted is retried without a failure count |
+| 3 | `400 "already processing"` counted as a failure | A race with a task ABS already runs eats one of `MAX_CONVERSION_FAILURES` | Treated as busy: tracked, not counted |
+| 12 | Pending embeds are memory-only | A restart while ABS embeds starts the embed again (ABS hasn't re-read the tags) | Saved in a new `pendingEmbeds` namespace and restored like encodes |
+| code | `.tmp` + rename without `fsync` | After a power loss the rename can land before the data: an empty state file, moved aside as corrupt, `encoded` lost (→ #1's re-encodes) | `fsync` the temp file before rename and the directory after (heartbeat excluded) |
+| code | `FailureTracker.save()` failure is never retried | Counts lost on restart; blocked books retried | Dirty flag; flushed after every cycle and on shutdown |
+
+### Network / API responses
+
+| # | Problem | Effect | Fix |
+|---|---------|--------|-----|
+| 4 | Rescan before judging an encode times out (it blocks for the whole scan) and the check uses stale data | Good encode judged failed: failure counted, `encoded` dropped, book re-encoded | Rescan or fetch with no answer (network, 502-504, unexpected body) defers the check to the next cycle without counting. A 4xx/500 rescan (library-root items) still falls through as before |
+| 14 | An ABS outage spanning `MAX_OUTCOME_CHECKS` cycles gives up on the outcome | Outcome never checked; a failed encode stays trusted through `encoded` | Transient errors don't count toward giving up |
+| 13 | Item deleted from ABS (404) is retried as if transient | Pending entry and records linger | 404 drops the pending entry and the item's cache records |
+| 8 | `/api/tasks`, items, libraries or item bodies with an unexpected shape (proxy login page, ABS API change) read as "empty" | `activeCount 0` → slots overfilled, a second encode of a running item; an item with no `audioFiles` key judged "no audio files" | Responses are validated; a bad shape throws (`EBADRESPONSE`), which skips the cycle / defers the check |
+| 15 | axios follows redirects | An http→https redirect turns the encode POST into a GET | `maxRedirects: 0`; a 3xx is reported as an error with its status |
+| code | An item with zero audio files after an encode is "unknown" at once | One transient ABS view drops the outcome | Retried like a failed check |
+
+### File I/O
+
+| # | Problem | Effect | Fix |
+|---|---------|--------|-----|
+| 11 | Any read error on a state file (EACCES, EIO) is treated as corruption | A readable-later file is moved aside and the run starts empty → re-checks, failure counts reset, `encoded` lost | Only parse errors move a file aside. A read error stops startup with the path and error |
+| 6 | Scan cache with an unknown `version` (after a downgrade) is overwritten | Newer state lost | Moved aside to `*.unsupported-<ts>` before starting fresh |
+| code | `/data` not writable (not mounted under `read_only`, wrong owner, SELinux) only warns on each save | Runs without persistence; every restart loses `encoded` / pending → duplicate encodes | Startup probes every configured state path and exits 1 if one can't be written |
+| 10 | Conversion log appended after a torn last line (kill mid-append, `copytruncate` race) | Next entry merges into the torn line, both unparseable | A newline is added first when the file doesn't end with one |
+
+### Environment variables
+
+| # | Problem | Effect | Fix |
+|---|---------|--------|-----|
+| 5 | Two of `FAILURE_PERSIST_PATH`, `SCAN_CACHE_PATH`, `CONVERSION_LOG_PATH`, `HEALTH_FILE` may name the same file | Each overwrites the other: scan cache and failure counts destroyed | Config error |
+| 9 | `HTTP_TIMEOUT_MS` above 2^31-1 accepted | Node clamps the timer to 1 ms: every request times out | Upper bound in validation |
+| code | Unknown `TZ` | Node silently uses UTC for the schedule and timestamps | Startup warning |
+
+### Timestamps
+
+| # | Problem | Effect | Fix |
+|---|---------|--------|-----|
+| 7 | An item without `updatedAt` is cached as `null`, which always matches | Never re-inspected while the process runs | `null` is never cached or current |
+| 16 | A restored pending entry with an unparseable `startedAt` is accepted | `NaN` ETA / duration in logs | Rejected on restore |
+| code | Health check compares wall-clock times | An NTP step can kill a healthy container or hide a wedged one | Heartbeat also carries `CLOCK_MONOTONIC` (`process.hrtime`), which the health check prefers |
+
+### Checked and left as is
+
+- DST: node-cron may run an hourly cycle twice in the repeated hour; cycles are single-flight and idempotent.
+- Paging while ABS converts books can shift items across pages; a skipped item is picked up next cycle, a repeated one is caught by `isBusy`/the cache.
+- An ABS upgrade that adds a metadata field changes every `metadataKey` and resets failure counts once (by design: reset on metadata change).
+- A SIGKILL between writing a conversion-log line and saving the resolved outcome logs that completion twice after restart. Both are synchronous, so only SIGKILL/power loss can land there.
+- Socket `task_finished` events missed during a disconnect are resolved by the next cycle.
