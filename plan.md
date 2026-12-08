@@ -291,3 +291,15 @@ rescan is 500, and a second encode/embed for a busy item is
 - An ABS upgrade that adds a metadata field changes every `metadataKey` and resets failure counts once (by design: reset on metadata change).
 - A SIGKILL between writing a conversion-log line and saving the resolved outcome logs that completion twice after restart. Both are synchronous, so only SIGKILL/power loss can land there.
 - Socket `task_finished` events missed during a disconnect are resolved by the next cycle.
+
+## Docs and examples consistency (Dec 2026)
+
+Follow-up to the boundary audit, so the docs match the code and the two
+deployment examples match each other.
+
+| Piece | Change |
+|-------|--------|
+| `quadlet/abs-autoconverter.container` | Rewritten as the rootless Podman twin of `docker-compose.yml`: same values and option list in the same order. Tool-specific equivalents: `ReadOnlyTmpfs` for the `/tmp` tmpfs, `LogDriver=journald` for json-file rotation, `Restart=always` + `RestartSec=30` for `unless-stopped`, a Podman secret for the token, `UserNS=keep-id`, health check values from the Dockerfile. Install, log and health commands in the header. Checked with Podman's quadlet generator (`StopTimeout` needs 5.0+) |
+| `docker-compose.yml` | Points at the Quadlet twin; commented shared-network block for `DOMAIN=http://audiobookshelf:80`; notes on startup refusal and redirects |
+| `docs/CONFIGURATION.md` | Cycle order and success rule match the code; what the two examples share and where they differ; state-file table (what each holds, what losing it costs); startup exit and restart loop; container log rotation |
+| `README.md` | "Rootless" label and one line on `/data` |

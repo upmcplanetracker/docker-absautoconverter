@@ -1,8 +1,17 @@
-# Rootless Podman Quadlet example.
-# Install: cp abs-autoconverter.container ~/.config/containers/systemd/
-#          mkdir -p ~/abs-autoconverter/data
-#          printf '%s' 'YOUR_ABS_API_TOKEN' | podman secret create abs_token -
-#          systemctl --user daemon-reload && systemctl --user start abs-autoconverter
+# Rootless Podman Quadlet: the same container as ../docker-compose.yml,
+# setting for setting. Runs as your user, no root daemon. Needs Podman 5.0+
+# (StopTimeout=); on 4.x delete that line and rely on TimeoutStopSec.
+#
+# Install:
+#   mkdir -p ~/.config/containers/systemd ~/abs-autoconverter/data
+#   cp abs-autoconverter.container ~/.config/containers/systemd/
+#   printf '%s' 'YOUR_ABS_API_TOKEN' | podman secret create abs_token -
+#   systemctl --user daemon-reload
+#   systemctl --user start abs-autoconverter
+#   loginctl enable-linger "$USER"     # keep it running after you log out
+#
+# Logs:    journalctl --user -u abs-autoconverter -f
+# Health:  podman healthcheck run abs-autoconverter
 
 [Unit]
 Description=Audiobookshelf m4b autoconverter
@@ -13,45 +22,61 @@ After=network-online.target
 # :latest follows main; pin a version (e.g. :2.1.0) to choose when you upgrade
 Image=ghcr.io/upmcplanetracker/docker-absautoconverter:latest
 ContainerName=abs-autoconverter
+# `podman auto-update` pulls new images (enable podman-auto-update.timer --user)
 AutoUpdate=registry
 
-# Reach ABS over its internal address rather than a public hostname: the
-# admin API key travels with every request. If ABS runs in a Quadlet with its
-# own network, join it and use the container name, e.g.
-# Network=audiobookshelf.network  and  DOMAIN=http://audiobookshelf:80
+# DOMAIN below reaches ABS by container name, which needs a shared network.
+# If ABS runs in a Quadlet with its own network, join it:
+# Network=audiobookshelf.network
 
-# Map the image's node user (1000) to your host user so ./data stays yours
-UserNS=keep-id:uid=1000,gid=1000
+# Hardening (compose: read_only, tmpfs, no-new-privileges, cap_drop, pids_limit, mem_limit)
 ReadOnly=true
+# /tmp as tmpfs: holds the heartbeat file for the health check
+ReadOnlyTmpfs=true
 NoNewPrivileges=true
 DropCapability=ALL
 PidsLimit=64
 PodmanArgs=--memory=256m
 
 # SIGTERM waits up to 20s for a running cycle; podman's own default is 10s
+# (compose: stop_grace_period)
 StopTimeout=30
 
+# Rootless Podman logs to the journal, which rotates on its own
+# (compose: json-file with max-size/max-file)
+LogDriver=journald
+
+# Map the image's node user (1000) to your host user, so ./data stays yours and
+# is writable by the container. The container refuses to start if a
+# *_PATH below can't be written.
+UserNS=keep-id:uid=1000,gid=1000
 Volume=%h/abs-autoconverter/data:/data:Z
+
+# The token as a Podman secret, read through TOKEN_FILE (compose: TOKEN, or
+# TOKEN_FILE with a Docker secret). Keeps it out of `podman inspect`.
 Secret=abs_token,type=mount,target=/run/secrets/abs_token,mode=0400,uid=1000
 
 Environment=TZ=America/New_York
-Environment=DOMAIN=https://abs.example.com
-Environment=LIBRARY_ID=lib1-id
+# Prefer ABS's internal address (shared network or LAN) over a public hostname:
+# the admin API key travels with every request. Redirects are not followed,
+# so use the final URL.
+Environment=DOMAIN=http://audiobookshelf:80
+Environment=LIBRARY_ID=lib1-id,lib2-id
 Environment=TOKEN_FILE=/run/secrets/abs_token
-Environment=MAX_PARALLEL_CONVERSIONS=2
-Environment=BITRATE=source
-Environment=BITRATE_CAP=64k
-Environment=CONVERT_SINGLE_FILES=true
-Environment=CONVERT_NON_M4B=true
-Environment=FAILURE_PERSIST_PATH=/data/failures.json
-Environment=SCAN_CACHE_PATH=/data/scan-cache.json
-# Grows forever; see README "Housekeeping"
-Environment=CONVERSION_LOG_PATH=/data/conversions.log
-# Optional, shown with their defaults:
+# Environment=TOKEN=YOUR AUDIOBOOKSHELF API TOKEN
 # Environment=CRON_SETTING=20 * * * *
 # Environment=RUN_ON_START=false
+Environment=MAX_PARALLEL_CONVERSIONS=3
+Environment=BITRATE=128k
+# Environment=BITRATE_CAP=64k
 # Environment=CODEC=aac
 # Environment=MAX_CONVERSION_FAILURES=3
+Environment=FAILURE_PERSIST_PATH=/data/failures.json
+Environment=SCAN_CACHE_PATH=/data/scan-cache.json
+# Grows forever; see docs/CONFIGURATION.md "Housekeeping"
+Environment=CONVERSION_LOG_PATH=/data/conversions.log
+# Environment=CONVERT_SINGLE_FILES=false
+# Environment=CONVERT_NON_M4B=false
 # Environment=EMBED_METADATA=false
 # Environment=DO_NOT_MERGE_M4B=false
 # Environment=LOG_PROGRESS=true
@@ -62,13 +87,20 @@ Environment=CONVERSION_LOG_PATH=/data/conversions.log
 # Environment=HEALTH_FILE=/tmp/abs-autoconverter-health.json
 
 # Podman ignores the Dockerfile HEALTHCHECK for OCI images, so set it here
+# (same values as the Dockerfile). On failure the container is killed and
+# systemd restarts it.
 HealthCmd=node /app/healthcheck.js
 HealthInterval=60s
+HealthTimeout=10s
+HealthRetries=3
 HealthStartPeriod=30s
 HealthOnFailure=kill
 
 [Service]
-Restart=on-failure
+# compose: restart: unless-stopped (`systemctl --user stop` is respected)
+Restart=always
+# A config or /data error exits at once; don't restart in a tight loop
+RestartSec=30
 # Longer than StopTimeout, so podman's SIGKILL fallback runs before systemd's
 TimeoutStopSec=45
 
