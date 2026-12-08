@@ -120,10 +120,6 @@
 
 ## Say why books were skipped
 
-- [x] `skipReasons` namespace in `src/scan-cache.js` (settings-dependent) + test
-- [x] `Converter.markSingleFileDone` records the reason with every cached "needs nothing" entry
-- [x] Skip line starts with "single audio file"; no empty "no single-file option applies" fallback
-- [x] Per-cycle `Single-file skip (unchanged since last check)` summary, grouped by reason; books cached by older versions show "reason not recorded"
-- [x] Reasons cleared with the cache entry (404 outcome, completed conversion)
-- [x] CONFIGURATION.md state-file row
+- [x] Skip line starts with "single audio file" (then already m4b / within target / …); logged once per new or changed book, no repeat summaries
+- [x] Test: second cycle logs nothing more for the same book
 - [x] lint + full test run

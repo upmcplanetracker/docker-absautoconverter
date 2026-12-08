@@ -5,9 +5,7 @@ const {
   describeError, isClientError, wasRefused, isAlreadyRunning, isNotFound, isTransient, formatClock, formatDuration,
 } = require('./log');
 const media = require('./media');
-const {
-  ScanCache, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES, PENDING_EMBEDS, SKIP_REASONS,
-} = require('./scan-cache');
+const { ScanCache, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES, PENDING_EMBEDS } = require('./scan-cache');
 
 /**
  * Give up on determining an outcome after this many failed checks. Only
@@ -22,8 +20,6 @@ const TRANSIENT_PENDING_FIELDS = ['resolving', 'progressStep', 'checkAttempts'];
  * ignores the page parameter and returns the same full page every time.
  */
 const MAX_PAGES = 1000;
-/** Shown for books cached by a release that didn't record why they were skipped */
-const UNRECORDED_SKIP_REASON = 'reason not recorded (checked by an earlier version)';
 /** Characters of a library ID shown in log labels */
 const LIBRARY_ID_CHARS = 8;
 /** Progress is logged each time a book crosses a multiple of this (percent) */
@@ -360,7 +356,7 @@ class Converter {
     const log = this.logFor(pending.libraryId);
     if (isNotFound(error)) {
       log(`"${pending.title}" is no longer in Audiobookshelf, dropping its ${what} check`);
-      for (const ns of [ENCODED, SINGLE_FILE, SKIPPED_M4B, SKIP_REASONS]) this.scanCache.delete(ns, itemId);
+      for (const ns of [ENCODED, SINGLE_FILE, SKIPPED_M4B]) this.scanCache.delete(ns, itemId);
       this.failures.clear(itemId);
       this.recordOutcome(itemId, 'unknown');
       return;
@@ -464,7 +460,6 @@ class Converter {
       }
       // The converted file is a new state; let the single-file scan look again
       this.scanCache.delete(SINGLE_FILE, itemId);
-      this.scanCache.delete(SKIP_REASONS, itemId);
       this.failures.clear(itemId);
       this.writeConversionLog({
         type: 'encode',
@@ -526,7 +521,7 @@ class Converter {
     const remaining = media.getMetadataDifferences(details.metadata, details.files[0].metaTags);
     if (remaining.length === 0) {
       this.logFor(pending.libraryId)(`Metadata embedded: ${pending.title} (updated: ${pending.differences.join(', ')})`);
-      this.markSingleFileDone(itemId, details.updatedAt, 'embedded tags match Audiobookshelf');
+      this.scanCache.set(SINGLE_FILE, itemId, details.updatedAt);
       this.failures.clear(itemId);
       this.writeConversionLog({
         type: 'embed-metadata',
@@ -755,19 +750,6 @@ class Converter {
   // ------------------------------------------------------------- single-file
 
   /**
-   * Cache a single-file book as needing nothing at this `updatedAt`, with the
-   * reason, so later cycles can say why they skip it without re-fetching it.
-   * @param {string} itemId
-   * @param {number | string | null} updatedAt
-   * @param {string} reason
-   */
-  markSingleFileDone(itemId, updatedAt, reason) {
-    this.scanCache.set(SINGLE_FILE, itemId, updatedAt);
-    // Without `updatedAt` nothing was cached, so there is nothing to explain
-    if (updatedAt != null) this.scanCache.set(SKIP_REASONS, itemId, reason);
-  }
-
-  /**
    * Single-file books: CONVERT_SINGLE_FILES re-encodes books more than 10%
    * above target, CONVERT_NON_M4B converts non-m4b books, EMBED_METADATA
    * embeds ABS metadata where tags differ. Conversions use leftover slots;
@@ -790,20 +772,14 @@ class Converter {
       let started = 0;
       let embedsStarted = 0;
       let checked = 0;
-      /** @type {Map<string, number>} reason → books skipped from the cache this cycle */
-      const cachedSkips = new Map();
       for await (const { items } of this.libraryPages(libraryId, 'single', log)) {
         for (const item of items) {
           if (!hasCapacity()) break;
-          if (this.scanCache.isCurrent(SINGLE_FILE, item.id, item.updatedAt)) {
-            const reason = this.scanCache.get(SKIP_REASONS, item.id) || UNRECORDED_SKIP_REASON;
-            cachedSkips.set(reason, (cachedSkips.get(reason) || 0) + 1);
-            continue;
-          }
+          if (this.scanCache.isCurrent(SINGLE_FILE, item.id, item.updatedAt)) continue;
           if (this.isBusy(item.id, tasks)) continue;
           if (this.failures.isBlocked(item.id, item.metadataKey, item.title)) {
             log(`Single-file skip: ${item.title} — too many failed attempts`);
-            this.markSingleFileDone(item.id, item.updatedAt, 'too many failed attempts');
+            this.scanCache.set(SINGLE_FILE, item.id, item.updatedAt);
             continue;
           }
 
@@ -819,7 +795,7 @@ class Converter {
           const files = details.files;
           if (files.length !== 1) {
             log(`Single-file skip: ${item.title} — item no longer has exactly one audio file`);
-            this.markSingleFileDone(item.id, item.updatedAt, 'no longer exactly one audio file');
+            this.scanCache.set(SINGLE_FILE, item.id, item.updatedAt);
             continue;
           }
 
@@ -851,7 +827,7 @@ class Converter {
               // ABS can't rescan items stored directly in the library folder,
               // so the embed could never be verified
               log(`Single-file skip: ${item.title} — metadata differs (${differences.join(', ')}) but the file is not in its own folder, so the embed can't be verified`);
-              this.markSingleFileDone(item.id, item.updatedAt, 'metadata differs but the file is not in its own folder, so the embed can\'t be verified');
+              this.scanCache.set(SINGLE_FILE, item.id, item.updatedAt);
               continue;
             }
             if (!canEmbed()) continue; // embed queue full, pick it up next cycle
@@ -872,18 +848,14 @@ class Converter {
           }
           if (config.embedMetadata) reasons.push('embedded tags match Audiobookshelf');
           log(`Single-file skip: ${item.title} (${codec} @ ${sourceText}) — ${reasons.join(', ')}, nothing to do`);
-          this.markSingleFileDone(item.id, item.updatedAt, reasons.join(', '));
+          this.scanCache.set(SINGLE_FILE, item.id, item.updatedAt);
         }
 
         if (!hasCapacity()) break;
       }
 
       // Books checked in earlier cycles are cached, so a quiet cycle after the
-      // initial scan is expected; say why those books are being left alone
-      if (cachedSkips.size > 0) {
-        const groups = [...cachedSkips].map(([reason, count]) => `${count} book(s): ${reason}`);
-        log(`Single-file skip (unchanged since last check): ${groups.join('; ')}`);
-      }
+      // initial scan is expected
       if (checked > 0 || started > 0 || embedsStarted > 0) {
         const embedText = config.embedMetadata ? `, ${embedsStarted} metadata embed(s)` : '';
         log(`Single-file scan: checked ${checked} book(s) this cycle, started ${started} conversion(s)${embedText}`);

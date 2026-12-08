@@ -26,7 +26,7 @@ The two examples are the same container, setting for setting: read-only root wit
 | File | Holds | If lost |
 |---|---|---|
 | `failures.json` (`FAILURE_PERSIST_PATH`) | Failed attempts per book | Blocked books are retried |
-| `scan-cache.json` (`SCAN_CACHE_PATH`) | Books found to need nothing (and why), books this converter encoded, encodes/embeds in flight | Every book is rechecked, in-flight work isn't judged, and a book ABS reports at a stale bitrate can be re-encoded |
+| `scan-cache.json` (`SCAN_CACHE_PATH`) | Books found to need nothing, books this converter encoded, encodes/embeds in flight | Every book is rechecked, in-flight work isn't judged, and a book ABS reports at a stale bitrate can be re-encoded |
 | `conversions.log` (`CONVERSION_LOG_PATH`) | JSON line per completed encode/embed | History only |
 
 The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_FILE` can't be written, or if a state file exists but can't be read, instead of running without its saved state. Both examples restart it, so the error repeats in the log every 30 s or so until it's fixed.
