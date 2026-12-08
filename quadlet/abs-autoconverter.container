@@ -80,6 +80,7 @@ Environment=CONVERSION_LOG_PATH=/data/conversions.log
 # Environment=EMBED_METADATA=false
 # Environment=DO_NOT_MERGE_M4B=false
 # Environment=LOG_PROGRESS=true
+# Environment=PRUNE_DELETED=true
 # Environment=HTTP_TIMEOUT_MS=30000
 # Environment=SINGLE_FILE_CHECK_BUDGET=500
 # Environment=MAX_PENDING_EMBEDS=10

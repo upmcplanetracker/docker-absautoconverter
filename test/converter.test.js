@@ -15,7 +15,7 @@ const httpError = (status, data = { error: 'x' }) => Object.assign(new Error(`st
 const netError = (code) => Object.assign(new Error(code), { code, isAxiosError: true });
 
 /** In-memory stand-in for AbsClient */
-function fakeClient({ multi = [], single = [], details = {}, tasks } = {}) {
+function fakeClient({ multi = [], single = [], details = {}, tasks, others = [] } = {}) {
   const calls = { encode: [], embed: [], list: [], scan: [] };
   return {
     calls,
@@ -28,6 +28,11 @@ function fakeClient({ multi = [], single = [], details = {}, tasks } = {}) {
       calls.list.push({ libraryId, kind, page });
       const all = kind === 'multi' ? multi : single;
       return { items: all.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE), hasMore: (page + 1) * PAGE_SIZE < all.length };
+    },
+    async listItemIds(libraryId, page) {
+      if (this.listIdsError) throw this.listIdsError;
+      const all = [...multi, ...single, ...others].map((i) => i.id);
+      return { ids: all.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE), hasMore: (page + 1) * PAGE_SIZE < all.length };
     },
     async getItemDetails(id) {
       if (!details[id]) throw new Error('not found');
@@ -384,6 +389,57 @@ test('a cycle that starts work still logs the counts', async () => {
   await converter.runCycle();
   assert.ok(logs.includes('Conversion cycle complete: 1 conversion(s) started'));
   assert.ok(!logs.includes('No audiobooks to convert'));
+});
+
+test('PRUNE_DELETED forgets cache and failure entries for books no longer in ABS, and reports it', async () => {
+  const { converter, failures, logs } = setup({ single: [item('s')], details: { s: doneM4b() } }, { convertSingleFiles: true, pruneDeleted: true });
+  converter.scanCache.set(SINGLE_FILE, 'gone', 1);
+  converter.scanCache.set(SKIPPED_M4B, 'gone', 1);
+  converter.scanCache.set(ENCODED, 'gone', 64);
+  failures.record('gone', 'Gone', 'k');
+  await converter.runCycle();
+  assert.equal(converter.scanCache.get(SINGLE_FILE, 'gone'), undefined);
+  assert.equal(converter.scanCache.get(SKIPPED_M4B, 'gone'), undefined);
+  assert.equal(converter.scanCache.get(ENCODED, 'gone'), undefined);
+  assert.equal(failures.entries.has('gone'), false);
+  assert.equal(converter.scanCache.get(SINGLE_FILE, 's'), 1); // still in the library
+  assert.ok(logs.includes('No audiobooks to convert (pruned 1 deleted book(s))'));
+});
+
+test('PRUNE_DELETED is added to the cycle summary when work started', async () => {
+  const { converter, logs } = setup({ multi: [item('a')], details: { a: mp3s(2) } }, { pruneDeleted: true });
+  converter.scanCache.set(SINGLE_FILE, 'gone', 1);
+  await converter.runCycle();
+  assert.ok(logs.includes('Conversion cycle complete: 1 conversion(s) started, pruned 1 deleted book(s)'));
+});
+
+test('pruning keeps books that are still listed even without a title, and books with work in flight', async () => {
+  const { converter } = setup({ multi: [item('a')], details: { a: mp3s(2) }, others: [{ id: 'untitled' }] }, { pruneDeleted: true });
+  await converter.runCycle(); // starts 'a', which is now pending
+  converter.scanCache.set(SINGLE_FILE, 'untitled', 1);
+  converter.client.listItemIds = async () => ({ ids: ['untitled'], hasMore: false }); // 'a' vanished mid-encode
+  await converter.runCycle();
+  assert.equal(converter.scanCache.get(SINGLE_FILE, 'untitled'), 1);
+  assert.equal(converter.scanCache.get(ENCODED, 'a'), 64); // pending: its outcome check handles a 404
+});
+
+test('pruning is skipped when the listing fails or comes back empty', async () => {
+  const { converter, client, logs } = setup({}, { pruneDeleted: true });
+  converter.scanCache.set(SINGLE_FILE, 'x', 1);
+  await converter.runCycle(); // empty listing
+  assert.equal(converter.scanCache.get(SINGLE_FILE, 'x'), 1);
+  client.listItemIds = async () => { throw new Error('boom'); };
+  await converter.runCycle();
+  assert.equal(converter.scanCache.get(SINGLE_FILE, 'x'), 1);
+  assert.ok(logs.some((l) => l.includes('could not list the library to prune deleted books')));
+  assert.ok(!logs.some((l) => l.includes('pruned')));
+});
+
+test('nothing is pruned when PRUNE_DELETED is off', async () => {
+  const { converter } = setup({ single: [item('s')], details: { s: doneM4b() } }, { convertSingleFiles: true, pruneDeleted: false });
+  converter.scanCache.set(SINGLE_FILE, 'gone', 1);
+  await converter.runCycle();
+  assert.equal(converter.scanCache.get(SINGLE_FILE, 'gone'), 1);
 });
 
 test('describeSourceBitrate flags a disagreeing Audiobookshelf value', () => {

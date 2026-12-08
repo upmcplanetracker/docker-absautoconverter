@@ -146,6 +146,25 @@ class AbsClient {
   }
 
   /**
+   * One page of every item ID in a library, with no track filter and no
+   * title requirement: an untitled or odd book still exists, so it must not
+   * look deleted. Used to find cache entries for books removed from ABS.
+   * @param {string} libraryId
+   * @param {number} page zero-based
+   * @returns {Promise<{ ids: string[], hasMore: boolean }>}
+   */
+  async listItemIds(libraryId, page) {
+    const { data } = await this.http.get(`/api/libraries/${encodeURIComponent(libraryId)}/items`, {
+      params: { limit: PAGE_SIZE, page, minified: 1 },
+    });
+    if (!isObject(data) || !Array.isArray(data.results)) throw new UnexpectedResponseError('GET /api/libraries/:id/items');
+    const { results } = data;
+    const total = typeof data.total === 'number' ? data.total : null;
+    const hasMore = results.length >= PAGE_SIZE && (total == null || (page + 1) * PAGE_SIZE < total);
+    return { ids: results.filter((r) => r && r.id).map((r) => r.id), hasMore };
+  }
+
+  /**
    * Expanded item with its audio files.
    * @param {string} itemId
    */

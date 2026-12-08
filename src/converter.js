@@ -20,6 +20,8 @@ const TRANSIENT_PENDING_FIELDS = ['resolving', 'progressStep', 'checkAttempts'];
  * ignores the page parameter and returns the same full page every time.
  */
 const MAX_PAGES = 1000;
+/** Scan cache namespaces holding per-book results that pruning may forget */
+const PRUNABLE = [SINGLE_FILE, SKIPPED_M4B, ENCODED];
 /** Characters of a library ID shown in log labels */
 const LIBRARY_ID_CHARS = 8;
 /** Progress is logged each time a book crosses a multiple of this (percent) */
@@ -174,13 +176,15 @@ class Converter {
       embedsStarted = result.embedsStarted;
     }
 
+    const pruned = await this.pruneDeleted();
+    const pruneText = pruned > 0 ? `pruned ${pruned} deleted book(s)` : '';
     // Books checked and skipped this cycle already logged their reasons above
     if (started === 0 && embedsStarted === 0) {
-      this.log('No audiobooks to convert');
+      this.log(pruneText ? `No audiobooks to convert (${pruneText})` : 'No audiobooks to convert');
       return;
     }
     const embedText = this.config.embedMetadata ? `, ${embedsStarted} metadata embed(s)` : '';
-    this.log(`Conversion cycle complete: ${started} conversion(s)${embedText} started`);
+    this.log(`Conversion cycle complete: ${started} conversion(s)${embedText} started${pruneText ? `, ${pruneText}` : ''}`);
   }
 
   // ---------------------------------------------------------------- libraries
@@ -694,6 +698,63 @@ class Converter {
       if (!result.hasMore) return;
     }
     log(`Warning: stopped after ${MAX_PAGES} pages of ${tracks}-file items; is Audiobookshelf ignoring the page parameter?`);
+  }
+
+  // ------------------------------------------------------------------ prune
+
+  /**
+   * Every item ID in a library, or null if the listing could not be
+   * completed (an error or the page backstop): a partial list must never
+   * make books look deleted.
+   * @param {string} libraryId
+   * @param {(msg: string) => void} log
+   * @returns {Promise<string[] | null>}
+   */
+  async listAllItemIds(libraryId, log) {
+    const ids = [];
+    for (let page = 0; page < MAX_PAGES; page++) {
+      let result;
+      try {
+        result = await this.client.listItemIds(libraryId, page);
+      } catch (error) {
+        log(`Warning: could not list the library to prune deleted books (${describeError(error)}), trying next cycle`);
+        return null;
+      }
+      ids.push(...result.ids);
+      if (!result.hasMore) return ids;
+    }
+    log(`Warning: stopped after ${MAX_PAGES} pages while pruning deleted books; is Audiobookshelf ignoring the page parameter?`);
+    return null;
+  }
+
+  /**
+   * PRUNE_DELETED: forget cache and failure entries for books that are no
+   * longer in any configured library. Runs at the end of every cycle (a few
+   * list requests); skipped whenever the full listing couldn't be read, when
+   * it came back empty (more likely a glitch than a library with no books),
+   * and for books with work in flight, whose outcome checks clean up after
+   * themselves. Entries for books ABS only marks as missing stay: those
+   * books are still listed.
+   * @returns {Promise<number>} books forgotten
+   */
+  async pruneDeleted() {
+    if (!this.config.pruneDeleted) return 0;
+    const live = new Set();
+    for (const libraryId of this.config.libraryIds) {
+      const ids = await this.listAllItemIds(libraryId, this.logFor(libraryId));
+      if (!ids) return 0;
+      for (const id of ids) live.add(id);
+    }
+    if (live.size === 0) return 0;
+
+    const known = new Set([...this.failures.entries.keys()]);
+    for (const ns of PRUNABLE) for (const [id] of this.scanCache.entries(ns)) known.add(id);
+    const stale = [...known].filter((id) => !live.has(id) && !this.pending.has(id));
+    for (const id of stale) {
+      for (const ns of PRUNABLE) this.scanCache.delete(ns, id);
+      this.failures.clear(id);
+    }
+    return stale.length;
   }
 
   // -------------------------------------------------------------- multi-file

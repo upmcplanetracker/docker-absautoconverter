@@ -327,3 +327,19 @@ embed(s) started`, and the per-library `No multi-file audiobooks` line is gone
 (the cycle line covers it). New books that need nothing still log their
 `Single-file skip: … — <reasons>` line first. Cycles that start work keep the
 counts line.
+
+## Prune deleted books (Dec 2026)
+
+Cache and failure entries for books removed from ABS were never cleaned up
+(they are tiny, but they accumulate). `PRUNE_DELETED` (default on) lists every
+item ID in the configured libraries at the end of each cycle, on the existing
+cron (no second timer), and forgets `singleFile`, `skippedM4b`, `encoded` and
+failure entries for IDs that are gone. The listing is a few requests (100 IDs
+per page) and only runs after the scan, so it can't delay conversions.
+
+Safety: nothing is pruned if any listing fails or hits the page backstop, if
+the combined listing is empty, or for IDs with an encode/embed in flight
+(their outcome checks already handle a 404). Books ABS merely marks as missing
+(e.g. an unmounted drive) are still listed, so their entries are kept. The
+result shows up in the summary line: `No audiobooks to convert (pruned 3
+deleted book(s))` or `…started, pruned 3 deleted book(s)`.
