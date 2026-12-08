@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { ScanCache, scanFingerprint, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_EMBEDS } = require('../src/scan-cache');
+const { ScanCache, scanFingerprint, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_EMBEDS, SKIP_REASONS } = require('../src/scan-cache');
 
 const tmpFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'abs-scan-')), 'scan-cache.json');
 const make = (file, fingerprint = 'f1', logs = []) => new ScanCache({ path: file, fingerprint, log: (m) => logs.push(m) });
@@ -176,4 +176,20 @@ test('flush reports whether the state is on disk', () => {
   failing.set(ENCODED, 'a', 64);
   assert.equal(failing.flush(), false);
   assert.equal(failing.dirty, true);
+});
+
+test('skip reasons round-trip but are dropped when settings change', () => {
+  const file = tmpFile();
+  const cache = make(file);
+  cache.set(SINGLE_FILE, 'a', 1);
+  cache.set(SKIP_REASONS, 'a', 'single audio file, already m4b');
+  cache.flush();
+
+  const same = make(file);
+  same.load();
+  assert.equal(same.get(SKIP_REASONS, 'a'), 'single audio file, already m4b');
+
+  const changed = make(file, 'f2');
+  changed.load();
+  assert.equal(changed.get(SKIP_REASONS, 'a'), undefined);
 });

@@ -303,3 +303,19 @@ deployment examples match each other.
 | `docker-compose.yml` | Points at the Quadlet twin; commented shared-network block for `DOMAIN=http://audiobookshelf:80`; notes on startup refusal and redirects |
 | `docs/CONFIGURATION.md` | Cycle order and success rule match the code; what the two examples share and where they differ; state-file table (what each holds, what losing it costs); startup exit and restart loop; container log rotation |
 | `README.md` | "Rootless" label and one line on `/data` |
+
+## Say why books were skipped (Dec 2026)
+
+Problem: a book is logged as `Single-file skip: … — <reasons>` only the first
+time it is checked. After that the scan cache skips it silently, so a restart
+with 346 cached books logged nothing about them and it looked as if
+conversions were skipped for no reason.
+
+| Piece | Change |
+|-------|--------|
+| `src/scan-cache.js` | New `skipReasons` namespace (item id → reason text). Settings-dependent like `singleFile`, so it is dropped when the fingerprint changes |
+| `Converter.markSingleFileDone` | One place that caches a single-file book as done and stores why; used by every skip path and by a verified metadata embed |
+| Skip line | Now starts with `single audio file`, then `already m4b` / `within target 64k (+10% tolerance)` / `already encoded at …` / `embedded tags match Audiobookshelf` as applicable |
+| Cached-skip summary | Per library per cycle: `Single-file skip (unchanged since last check): 344 book(s): single audio file, already m4b, within target 64k (+10% tolerance), embedded tags match Audiobookshelf`. One line per distinct reason, not one per book, so a 350-book library adds a line or two every cycle |
+| Older caches | Entries written before this change have no reason and show as `reason not recorded (checked by an earlier version)` until the book changes in ABS or settings change |
+| Cleanup | Reasons are deleted with the cache entry (404 during an outcome check, completed conversion) |

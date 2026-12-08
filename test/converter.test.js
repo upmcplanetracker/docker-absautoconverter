@@ -188,6 +188,33 @@ test('scan cache survives a restart, so unchanged books are not re-inspected', a
   assert.doesNotMatch(second.logs.join('\n'), /Single-file scan/);
 });
 
+test('cached skips are summarised with the reason they were skipped', async () => {
+  const file = cacheFile();
+  const single = Array.from({ length: 3 }, (_, i) => item(`s${i}`));
+  const details = Object.fromEntries(single.map((s) => [s.id, doneM4b()]));
+  const opts = { path: file, fingerprint: 'f1' };
+  const config = { convertSingleFiles: true, convertNonM4b: true };
+
+  const first = setup({ single, details }, config, opts);
+  await first.converter.runCycle();
+  const firstSkip = first.logs.find((l) => l.includes('Single-file skip: Book s0'));
+  assert.match(firstSkip, /single audio file, already m4b, within target 64k \(\+10% tolerance\)/);
+
+  // "Restart": nothing is fetched, but the log still says why
+  const second = setup({ single, details }, config, opts);
+  await second.converter.runCycle();
+  const summary = second.logs.find((l) => l.includes('Single-file skip (unchanged since last check)'));
+  assert.match(summary, /3 book\(s\): single audio file, already m4b, within target 64k \(\+10% tolerance\)/);
+});
+
+test('books cached without a recorded reason are summarised as such', async () => {
+  const file = cacheFile();
+  fs.writeFileSync(file, JSON.stringify({ version: 1, fingerprint: 'f1', singleFile: { s: 1 } }));
+  const { converter, logs } = setup({ single: [item('s')], details: { s: doneM4b() } }, { convertSingleFiles: true }, { path: file, fingerprint: 'f1' });
+  await converter.runCycle();
+  assert.match(logs.join('\n'), /1 book\(s\): reason not recorded \(checked by an earlier version\)/);
+});
+
 test('a book changed in Audiobookshelf is re-inspected despite the cache', async () => {
   const file = cacheFile();
   const opts = { path: file, fingerprint: 'f1' };

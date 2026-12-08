@@ -117,3 +117,13 @@
 - [x] README: rootless label, `/data` line
 - [x] Env cross-check: every variable in config.js is in compose, Quadlet and the docs table
 - [x] Boolean spellings: every boolean setting accepts true/1/yes/on, false/0/no/off in any case (regression test); docs say so
+
+## Say why books were skipped
+
+- [x] `skipReasons` namespace in `src/scan-cache.js` (settings-dependent) + test
+- [x] `Converter.markSingleFileDone` records the reason with every cached "needs nothing" entry
+- [x] Skip line starts with "single audio file"; no empty "no single-file option applies" fallback
+- [x] Per-cycle `Single-file skip (unchanged since last check)` summary, grouped by reason; books cached by older versions show "reason not recorded"
+- [x] Reasons cleared with the cache entry (404 outcome, completed conversion)
+- [x] CONFIGURATION.md state-file row
+- [x] lint + full test run

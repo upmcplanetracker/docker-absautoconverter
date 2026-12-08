@@ -24,7 +24,13 @@ const PENDING_ENCODES = 'pendingEncodes';
  * mid-embed would see the old tags and embed again.
  */
 const PENDING_EMBEDS = 'pendingEmbeds';
-const NAMESPACES = [SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES, PENDING_EMBEDS];
+/**
+ * Single-file books → why they were found to need nothing (e.g. "already
+ * m4b, within target 64k"). Only used to explain cached skips in the log, so
+ * it is settings-dependent like `singleFile` and dropped on a settings change.
+ */
+const SKIP_REASONS = 'skipReasons';
+const NAMESPACES = [SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES, PENDING_EMBEDS, SKIP_REASONS];
 /**
  * Namespaces still valid after a settings change: each `encoded` entry carries
  * the kbps it was encoded at, and the guard compares that with the current
@@ -70,7 +76,8 @@ function scanFingerprint(config) {
  *
  * File layout:
  *   { "version": 1, "fingerprint": "<hex>", "singleFile": { id: updatedAt },
- *     "skippedM4b": { id: updatedAt }, "encoded": { id: kbps },
+ *     "skippedM4b": { id: updatedAt }, "skipReasons": { id: "why skipped" },
+ *     "encoded": { id: kbps },
  *     "pendingEncodes": { id: { title, startedAt, requestedKbps, ... } },
  *     "pendingEmbeds": { id: { title, startedAt, differences, ... } } }
  *
@@ -199,4 +206,6 @@ function isValidValue(ns, value) {
   return typeof value === 'number' || typeof value === 'string';
 }
 
-module.exports = { ScanCache, scanFingerprint, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES, PENDING_EMBEDS };
+module.exports = {
+  ScanCache, scanFingerprint, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES, PENDING_EMBEDS, SKIP_REASONS,
+};
