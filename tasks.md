@@ -117,3 +117,9 @@
 - [x] README: rootless label, `/data` line
 - [x] Env cross-check: every variable in config.js is in compose, Quadlet and the docs table
 - [x] Boolean spellings: every boolean setting accepts true/1/yes/on, false/0/no/off in any case (regression test); docs say so
+
+## Say why books were skipped
+
+- [x] Skip line starts with "single audio file" (then already m4b / within target / …); logged once per new or changed book, no repeat summaries
+- [x] Test: second cycle logs nothing more for the same book
+- [x] lint + full test run

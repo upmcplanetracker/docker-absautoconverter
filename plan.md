@@ -303,3 +303,11 @@ deployment examples match each other.
 | `docker-compose.yml` | Points at the Quadlet twin; commented shared-network block for `DOMAIN=http://audiobookshelf:80`; notes on startup refusal and redirects |
 | `docs/CONFIGURATION.md` | Cycle order and success rule match the code; what the two examples share and where they differ; state-file table (what each holds, what losing it costs); startup exit and restart loop; container log rotation |
 | `README.md` | "Rootless" label and one line on `/data` |
+
+## Say why books were skipped (Dec 2026)
+
+A new or changed single-file book that needs nothing is logged once, with every
+reason: `Single-file skip: <title> (aac @ 64k) — single audio file, already m4b,
+within target 64k (+10% tolerance), nothing to do`. Cached books stay silent on
+later cycles (deliberately: no per-cycle summary), and the scan cache format is
+unchanged.

@@ -318,6 +318,15 @@ test('malformed pending entries in the cache file are dropped', () => {
   assert.equal(converter.scanCache.get(PENDING_ENCODES, 'a'), undefined);
 });
 
+test('a new single-file m4b at target is skipped once, with the full reason', async () => {
+  const { converter, logs } = setup({ single: [item('s')], details: { s: doneM4b() } }, { convertSingleFiles: true, convertNonM4b: true });
+  await converter.runCycle();
+  await converter.runCycle();
+  const lines = logs.filter((l) => l.includes('Single-file skip: Book s'));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /single audio file, already m4b, within target 64k \(\+10% tolerance\)/);
+});
+
 test('the skip reason does not claim "within target" for a book above target', async () => {
   const { converter, logs } = setup({ single: [item('s')], details: { s: staleSingle(1) } }, capConfig);
   converter.scanCache.set(ENCODED, 's', 64);
