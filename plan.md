@@ -303,3 +303,11 @@ deployment examples match each other.
 | `docker-compose.yml` | Points at the Quadlet twin; commented shared-network block for `DOMAIN=http://audiobookshelf:80`; notes on startup refusal and redirects |
 | `docs/CONFIGURATION.md` | Cycle order and success rule match the code; what the two examples share and where they differ; state-file table (what each holds, what losing it costs); startup exit and restart loop; container log rotation |
 | `README.md` | "Rootless" label and one line on `/data` |
+
+## Show the try number on retries (Dec 2026)
+
+Failures were logged as `Conversion failed for "X" (1/3)` but the next
+`Starting …` line didn't say it was a retry. Start lines now read
+`Starting single-file conversion (Try 2/3): X (…)` when the book has earlier
+failures; a first attempt is unchanged. The count comes from the existing
+failure tracker, so it resets when the book's metadata changes or it succeeds.

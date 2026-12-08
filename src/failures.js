@@ -98,6 +98,17 @@ class FailureTracker {
     this.save();
   }
 
+  /**
+   * Log label for a retry, e.g. " (Try 2/3)" after one failure; empty for a
+   * first attempt, so the usual case stays quiet.
+   * @param {string} itemId
+   * @returns {string}
+   */
+  attemptLabel(itemId) {
+    const entry = this.entries.get(itemId);
+    return entry && entry.count > 0 ? ` (Try ${entry.count + 1}/${this.maxFailures})` : '';
+  }
+
   /** Forget an item's failures (after a success). */
   clear(itemId) {
     if (this.entries.delete(itemId)) this.save();

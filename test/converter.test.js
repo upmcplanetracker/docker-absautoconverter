@@ -344,6 +344,17 @@ test('a failed encode clears the record so the book is retried', async () => {
   assert.equal(converter.scanCache.get(ENCODED, 's'), 64); // re-recorded by the retry
 });
 
+test('a retried conversion logs which try it is, a first attempt does not', async () => {
+  const { converter, failures, logs } = setup({ single: [item('s')], details: { s: staleSingle(1) } }, capConfig);
+  await converter.runCycle();
+  assert.ok(logs.some((l) => l.includes('Starting single-file conversion: Book s')));
+
+  // The first encode failed in ABS (file untouched), so the retry is try 2
+  await converter.runCycle();
+  assert.equal(failures.entries.get('s').count, 1);
+  assert.ok(logs.some((l) => l.includes('Starting single-file conversion (Try 2/2): Book s')));
+});
+
 test('describeSourceBitrate flags a disagreeing Audiobookshelf value', () => {
   assert.equal(describeSourceBitrate({ bitrateKbps: 66, reportedKbps: 126 }), '66k (Audiobookshelf reports 126k)');
   assert.equal(describeSourceBitrate({ bitrateKbps: 64, reportedKbps: 66 }), '64k');

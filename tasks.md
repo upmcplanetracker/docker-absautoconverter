@@ -117,3 +117,9 @@
 - [x] README: rootless label, `/data` line
 - [x] Env cross-check: every variable in config.js is in compose, Quadlet and the docs table
 - [x] Boolean spellings: every boolean setting accepts true/1/yes/on, false/0/no/off in any case (regression test); docs say so
+
+## Show the try number on retries
+
+- [x] `FailureTracker.attemptLabel` (empty on a first attempt, ` (Try N/MAX)` after failures) + test
+- [x] Used in the "Starting conversion", "Starting single-file conversion" and "Starting metadata embed" lines + test
+- [x] lint + full test run
