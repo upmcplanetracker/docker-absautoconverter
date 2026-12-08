@@ -123,3 +123,20 @@ test('an unknown TZ is warned about', () => {
   assert.deepEqual(loadConfig({ ...base, TZ: 'America/New_York' }).warnings, []);
   assert.match(loadConfig({ ...base, TZ: 'America/NewYork' }).warnings.join('\n'), /TZ "America\/NewYork" is not a time zone Node knows/);
 });
+
+test('every boolean setting accepts true/1/yes/on and false/0/no/off in any case', () => {
+  const settings = {
+    RUN_ON_START: 'runOnStart', CONVERT_SINGLE_FILES: 'convertSingleFiles', CONVERT_NON_M4B: 'convertNonM4b',
+    EMBED_METADATA: 'embedMetadata', DO_NOT_MERGE_M4B: 'doNotMergeM4b', LOG_PROGRESS: 'logProgress',
+  };
+  // BITRATE_CAP keeps CONVERT_SINGLE_FILES from being switched off as pointless
+  const env = { ...base, BITRATE_CAP: '64k' };
+  // "True"/"False" is what a YAML 1.1 loader (podman-compose) passes for an unquoted yes/no
+  const truthy = ['true', 'TRUE', 'True', '1', 'yes', 'Yes', 'YES', 'on', 'ON', ' true '];
+  const falsy = ['false', 'FALSE', 'False', '0', 'no', 'No', 'NO', 'off', 'OFF', ' 0 '];
+  for (const [name, key] of Object.entries(settings)) {
+    for (const value of truthy) assert.equal(loadConfig({ ...env, [name]: value }).config[key], true, `${name}=${JSON.stringify(value)}`);
+    for (const value of falsy) assert.equal(loadConfig({ ...env, [name]: value }).config[key], false, `${name}=${JSON.stringify(value)}`);
+    assert.throws(() => loadConfig({ ...env, [name]: 'maybe' }), new RegExp(name));
+  }
+});
