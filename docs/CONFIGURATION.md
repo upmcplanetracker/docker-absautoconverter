@@ -64,7 +64,7 @@ The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_
 | `HEALTH_FILE` | `/tmp/abs-autoconverter-health.json` | Heartbeat file; must be writable (tmpfs), checked at startup |
 | `TZ` | `UTC` | Time zone for logs and the cron schedule |
 
-Booleans accept `true/1/yes/on` and `false/0/no/off`. Invalid config (including two `*_PATH`/`HEALTH_FILE` settings naming the same file) is reported at startup and the container exits. An unknown `TZ` is a warning: Node falls back to UTC.
+Every boolean setting accepts `true/1/yes/on` and `false/0/no/off`, in any case (`True`, `YES`, `Off` all work); the examples just use `true`/`false`. Quote them in YAML (`"yes"`), as the Compose example does. Invalid config (including two `*_PATH`/`HEALTH_FILE` settings naming the same file) is reported at startup and the container exits. An unknown `TZ` is a warning: Node falls back to UTC.
 
 ## Failures
 

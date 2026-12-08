@@ -116,3 +116,4 @@
 - [x] CONFIGURATION.md: cycle order, success rule, examples, state files, startup exit
 - [x] README: rootless label, `/data` line
 - [x] Env cross-check: every variable in config.js is in compose, Quadlet and the docs table
+- [x] Boolean spellings: every boolean setting accepts true/1/yes/on, false/0/no/off in any case (regression test); docs say so
