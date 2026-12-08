@@ -11,8 +11,10 @@ Automatically converts audiobooks in [Audiobookshelf](https://www.audiobookshelf
 
 Image: `ghcr.io/upmcplanetracker/docker-absautoconverter` (`linux/amd64`, `linux/arm64`). Pin a version tag (e.g. `:2.1.0`) to control upgrades.
 
-- **Podman Quadlet:** [`quadlet/abs-autoconverter.container`](quadlet/abs-autoconverter.container)
+- **Rootless Podman Quadlet:** [`quadlet/abs-autoconverter.container`](quadlet/abs-autoconverter.container)
 - **Docker Compose:** [`docker-compose.yml`](docker-compose.yml)
+
+Both run the same hardened, non-root container. Mount a writable `/data` for the state files; the container won't start without one if a `*_PATH` is set.
 
 Set at least `DOMAIN` (your ABS URL), `LIBRARY_ID`, and an ABS **admin** API token in `TOKEN_FILE` (or `TOKEN`). By default it runs hourly at minute 20.
 

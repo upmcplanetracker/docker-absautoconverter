@@ -6,20 +6,30 @@ Everything beyond the quick start. [Back to the README](../README.md).
 
 On a cron schedule (default: hourly at minute 20), each cycle:
 
-1. Counts the encodes already running in ABS and fills the remaining `MAX_PARALLEL_CONVERSIONS` slots.
-2. Checks the outcome of earlier encodes: a single `.m4b` afterwards means success. Failures count toward `MAX_CONVERSION_FAILURES`.
-3. Merges multi-file books first, then optionally re-encodes, converts or embeds metadata in single-file books.
+1. Reads ABS's task list (the cycle is skipped if that fails).
+2. Checks the outcome of earlier encodes and embeds, after asking ABS to rescan the book. A multi-file merge succeeded if one file is left; a single-file encode if it is now an `.m4b` at or below the requested bitrate (+10%). Failures count toward `MAX_CONVERSION_FAILURES`.
+3. Fills the `MAX_PARALLEL_CONVERSIONS` slots not used by encodes already running in ABS: multi-file books first, then optionally re-encodes, converts or embeds metadata in single-file books.
 
-Only one cycle runs at a time. Encodes run inside ABS, so stopping the container never interrupts one.
+Only one cycle runs at a time. Encodes run inside ABS, so stopping the container never interrupts one. With `LOG_PROGRESS`, a finished encode or embed is checked as soon as ABS reports it, not at the next cycle.
 
 ## Running
 
 Image: `ghcr.io/upmcplanetracker/docker-absautoconverter` (`linux/amd64`, `linux/arm64`). `latest` follows `main`; pin a version tag (e.g. `:2.1.0`) to control upgrades.
 
-- **Podman Quadlet:** [`quadlet/abs-autoconverter.container`](../quadlet/abs-autoconverter.container)
+- **Rootless Podman Quadlet:** [`quadlet/abs-autoconverter.container`](../quadlet/abs-autoconverter.container) (Podman 5.0+; install steps at the top of the file)
 - **Docker Compose:** [`docker-compose.yml`](../docker-compose.yml)
 
-Both examples run read-only and non-root with a health check. Mount `/data` (writable by uid 1000) if you use any of the `*_PATH` settings. The container refuses to start if a configured `*_PATH` can't be written, or if a state file exists but can't be read, instead of running without its saved state.
+The two examples are the same container, setting for setting: read-only root with a tmpfs `/tmp`, non-root (uid 1000), no capabilities, PID and memory limits, a 30 s stop timeout and a health check. They differ only where the tools do. The Quadlet maps uid 1000 to your user (`UserNS=keep-id`), passes the token as a Podman secret, logs to the journal and adds `AutoUpdate=registry`. Compose rotates its json-file log. If `DOMAIN` uses ABS's container name, both need ABS's network (commented in each).
+
+**State files.** Mount `/data` (writable by uid 1000) if you use any `*_PATH` setting:
+
+| File | Holds | If lost |
+|---|---|---|
+| `failures.json` (`FAILURE_PERSIST_PATH`) | Failed attempts per book | Blocked books are retried |
+| `scan-cache.json` (`SCAN_CACHE_PATH`) | Books found to need nothing, books this converter encoded, encodes/embeds in flight | Every book is rechecked, in-flight work isn't judged, and a book ABS reports at a stale bitrate can be re-encoded |
+| `conversions.log` (`CONVERSION_LOG_PATH`) | JSON line per completed encode/embed | History only |
+
+The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_FILE` can't be written, or if a state file exists but can't be read, instead of running without its saved state. Both examples restart it, so the error repeats in the log every 30 s or so until it's fixed.
 
 **API token:** it must belong to an ABS **admin** user. Prefer `TOKEN_FILE` with a secret over `TOKEN`, and point `DOMAIN` at ABS's internal address (e.g. `http://audiobookshelf:80` on a shared network) rather than a public hostname.
 
@@ -40,7 +50,7 @@ Both examples run read-only and non-root with a health check. Mount `/data` (wri
 | `CODEC` | ABS default (`aac`) | `copy` merges/remuxes without re-encoding |
 | `MAX_CONVERSION_FAILURES` | `3` | Failed attempts before a book is skipped |
 | `FAILURE_PERSIST_PATH` | — | Keep failure counts across restarts, e.g. `/data/failures.json` |
-| `SCAN_CACHE_PATH` | — | Remember checked books and in-flight encodes across restarts, e.g. `/data/scan-cache.json` |
+| `SCAN_CACHE_PATH` | — | Remember checked books, encoded books and in-flight encodes/embeds across restarts, e.g. `/data/scan-cache.json`. Strongly recommended |
 | `CONVERSION_LOG_PATH` | — | JSON-lines log of completed work, e.g. `/data/conversions.log` |
 | `CONVERT_SINGLE_FILES` | `false` | Re-encode single-file books more than 10% above the target bitrate |
 | `CONVERT_NON_M4B` | `false` | Convert single-file books that aren't `.m4b` |
@@ -51,7 +61,7 @@ Both examples run read-only and non-root with a health check. Mount `/data` (wri
 | `SINGLE_FILE_CHECK_BUDGET` | `500` | Max single-file books inspected per cycle |
 | `MAX_PENDING_EMBEDS` | `10` | Max metadata embeds queued in ABS at once |
 | `HEALTH_MAX_CYCLE_MINUTES` | `180` | Health check fails if a cycle runs longer than this |
-| `HEALTH_FILE` | `/tmp/abs-autoconverter-health.json` | Heartbeat file; must be writable (tmpfs) |
+| `HEALTH_FILE` | `/tmp/abs-autoconverter-health.json` | Heartbeat file; must be writable (tmpfs), checked at startup |
 | `TZ` | `UTC` | Time zone for logs and the cron schedule |
 
 Booleans accept `true/1/yes/on` and `false/0/no/off`. Invalid config (including two `*_PATH`/`HEALTH_FILE` settings naming the same file) is reported at startup and the container exits. An unknown `TZ` is a warning: Node falls back to UTC.
@@ -73,7 +83,7 @@ All work finished: 1 converted (548.2 MB -> 182.0 MB, 67% smaller), 0 metadata e
 
 ## Housekeeping
 
-`CONVERSION_LOG_PATH` grows forever (~1 KB per entry); truncate or delete it any time, or rotate it with `logrotate` and `copytruncate`. Deleting `scan-cache.json` makes every book get rechecked and forgets in-flight work. `*.corrupt-<timestamp>` (unparseable) and `*.unsupported-<timestamp>` (scan cache from another release, e.g. after a downgrade) files are state files moved aside at startup and can be deleted.
+`CONVERSION_LOG_PATH` grows forever (~1 KB per entry); truncate or delete it any time, or rotate it with `logrotate` and `copytruncate`. Container logs: Compose rotates them (`max-size`/`max-file`), Podman's journal rotates itself. Deleting `scan-cache.json` makes every book get rechecked and forgets in-flight work. `*.corrupt-<timestamp>` (unparseable) and `*.unsupported-<timestamp>` (scan cache from another release, e.g. after a downgrade) files are state files moved aside at startup and can be deleted.
 
 ## Development
 

@@ -108,3 +108,11 @@
 - [x] `index.js`: startup probe, load errors exit 1, monotonic heartbeat, failures flush; `healthcheck.js` monotonic
 - [x] Docs: CONFIGURATION.md failure/restart behaviour
 - [x] Verify: lint, tests, repro script against the branch
+
+## Docs and examples consistency (Dec 2026)
+
+- [x] Quadlet mirrors `docker-compose.yml` (values, order, hardening, health check), validated with the quadlet generator
+- [x] Compose: link to the Quadlet, network block, startup/redirect notes
+- [x] CONFIGURATION.md: cycle order, success rule, examples, state files, startup exit
+- [x] README: rootless label, `/data` line
+- [x] Env cross-check: every variable in config.js is in compose, Quadlet and the docs table

@@ -1,3 +1,5 @@
+# Docker Compose example. The rootless Podman equivalent, setting for setting,
+# is quadlet/abs-autoconverter.container.
 services:
   abs-autoconverter:
     # :latest follows main; pin a version (e.g. :2.1.0) to choose when you upgrade
@@ -26,8 +28,14 @@ services:
         max-size: "10m"
         max-file: "3"
 
+    # The container refuses to start if a *_PATH below can't be written
     volumes:
       - ./data:/data                             # must be writable by uid 1000
+
+    # DOMAIN below reaches ABS by container name, which needs a shared network.
+    # If ABS runs in another compose project, join its network:
+    # networks:
+    #   - audiobookshelf
 
     # Alternative to TOKEN: a Docker secret read through TOKEN_FILE
     # secrets:
@@ -35,8 +43,9 @@ services:
 
     environment:
       TZ: "America/New_York"
-      # Prefer ABS's internal address (same Docker network or LAN) over a
-      # public hostname: the admin API key travels with every request
+      # Prefer ABS's internal address (shared network or LAN) over a public
+      # hostname: the admin API key travels with every request. Redirects are
+      # not followed, so use the final URL
       DOMAIN: "http://audiobookshelf:80"         # required
       LIBRARY_ID: "lib1-id,lib2-id"              # required, comma-separated
       TOKEN: "YOUR AUDIOBOOKSHELF API TOKEN"     # required (or TOKEN_FILE), admin user
@@ -65,3 +74,7 @@ services:
 # secrets:
 #   abs_token:
 #     file: ./abs_token.txt
+
+# networks:
+#   audiobookshelf:
+#     external: true                            # ABS's network, e.g. <project>_default
