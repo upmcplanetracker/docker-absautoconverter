@@ -364,6 +364,28 @@ test('a retried conversion logs which try it is, a first attempt does not', asyn
   assert.ok(logs.some((l) => l.includes('Starting single-file conversion (Try 2/2): Book s')));
 });
 
+test('an idle cycle says there is nothing to convert, without a zero-count summary', async () => {
+  const { converter, logs } = setup({}, { embedMetadata: true });
+  await converter.runCycle();
+  assert.ok(logs.includes('No audiobooks to convert'));
+  assert.ok(!logs.some((l) => /Conversion cycle complete|No multi-file audiobooks/.test(l)));
+});
+
+test('new books that need nothing log their skip reason, then "No audiobooks to convert"', async () => {
+  const { converter, logs } = setup({ single: [item('s')], details: { s: doneM4b() } }, { convertSingleFiles: true, convertNonM4b: true });
+  await converter.runCycle();
+  const skipAt = logs.findIndex((l) => l.includes('Single-file skip: Book s'));
+  assert.match(logs[skipAt], /single audio file, already m4b, within target 64k/);
+  assert.ok(logs.indexOf('No audiobooks to convert') > skipAt);
+});
+
+test('a cycle that starts work still logs the counts', async () => {
+  const { converter, logs } = setup({ multi: [item('a')], details: { a: mp3s(2) } });
+  await converter.runCycle();
+  assert.ok(logs.includes('Conversion cycle complete: 1 conversion(s) started'));
+  assert.ok(!logs.includes('No audiobooks to convert'));
+});
+
 test('describeSourceBitrate flags a disagreeing Audiobookshelf value', () => {
   assert.equal(describeSourceBitrate({ bitrateKbps: 66, reportedKbps: 126 }), '66k (Audiobookshelf reports 126k)');
   assert.equal(describeSourceBitrate({ bitrateKbps: 64, reportedKbps: 66 }), '64k');
@@ -647,7 +669,7 @@ test('a batch resolved by the cycle is summarised at the end of that cycle; fail
   await converter.runCycle();
   const summaryAt = logs.findIndex((l) => /All work finished/.test(l));
   assert.equal(logs[summaryAt], 'All work finished: 1 failed');
-  assert.ok(summaryAt > logs.findLastIndex((l) => /Conversion cycle complete/.test(l)));
+  assert.ok(summaryAt > logs.findLastIndex((l) => /No audiobooks to convert/.test(l)));
 });
 
 test('one conversion without sizes drops the size total from the summary', async () => {

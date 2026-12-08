@@ -318,3 +318,12 @@ Failures were logged as `Conversion failed for "X" (1/3)` but the next
 `Starting single-file conversion (Try 2/3): X (…)` when the book has earlier
 failures; a first attempt is unchanged. The count comes from the existing
 failure tracker, so it resets when the book's metadata changes or it succeeds.
+
+## Quiet idle cycles (Dec 2026)
+
+A cycle that starts no conversion or embed now ends with `No audiobooks to
+convert` instead of `Conversion cycle complete: 0 conversion(s), 0 metadata
+embed(s) started`, and the per-library `No multi-file audiobooks` line is gone
+(the cycle line covers it). New books that need nothing still log their
+`Single-file skip: … — <reasons>` line first. Cycles that start work keep the
+counts line.
