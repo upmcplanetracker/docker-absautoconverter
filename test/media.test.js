@@ -77,16 +77,20 @@ test('totalSizeBytes sums sizes and refuses a partial total', () => {
   assert.equal(media.totalSizeBytes([{ sizeBytes: 100 }, { sizeBytes: null }]), null);
 });
 
-test('formatBytes and describeSizeChange', () => {
+test('formatBytes, describeSizeChange and describeTotalSize', () => {
   assert.equal(media.formatBytes(512), '512 B');
   assert.equal(media.formatBytes(1536), '1.5 KB');
   assert.equal(media.formatBytes(432_316_006), '412.3 MB');
   assert.equal(media.formatBytes(2.5 * 1024 ** 3), '2.5 GB');
-  assert.equal(media.describeSizeChange(400 * 1024 ** 2, 200 * 1024 ** 2), '400.0 MB -> 200.0 MB, 50% smaller');
-  assert.equal(media.describeSizeChange(100 * 1024 ** 2, 112 * 1024 ** 2), '100.0 MB -> 112.0 MB, 12% larger');
-  assert.equal(media.describeSizeChange(1000, 1001), '1000 B -> 1001 B, about the same size');
+  assert.equal(media.describeSizeChange(400 * 1024 ** 2, 200 * 1024 ** 2), '400.0 MB -> 200.0 MB, 200.0 MB (50%) smaller');
+  assert.equal(media.describeSizeChange(100 * 1024 ** 2, 112 * 1024 ** 2), '100.0 MB -> 112.0 MB, 12.0 MB (12%) larger');
+  assert.equal(media.describeSizeChange(1000, 1001), '1000 B -> 1001 B, 1 B (<1%) larger');
+  assert.equal(media.describeSizeChange(1000, 1000), '1000 B -> 1000 B, same size');
   assert.equal(media.describeSizeChange(null, 1000), null);
   assert.equal(media.describeSizeChange(1000, undefined), null);
+  assert.equal(media.describeTotalSize([{ sizeBytes: 1024 ** 2 }, { sizeBytes: 1024 ** 2 }]), '2.0 MB');
+  assert.equal(media.describeTotalSize([{ sizeBytes: 1024 }, { sizeBytes: null }]), null);
+  assert.equal(media.describeTotalSize([]), null);
 });
 
 test('singleFileDecision never re-encodes a book this converter already encoded at target', () => {

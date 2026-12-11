@@ -76,11 +76,13 @@ With `SCAN_CACHE_PATH` set, every encode and embed is saved before it is request
 ## Example log
 
 ```
-[Audiobooks ed02e785] Starting single-file conversion: Dracula (aac @ 196k -> m4b @ 64k)
+[Audiobooks ed02e785] Starting single-file conversion: Dracula (aac @ 196k, 548.2 MB -> m4b @ 64k)
 [Audiobooks ed02e785] Encoding: Dracula ███░░░░░░░ 33% (~3m 29s left, ETA 12:12)
-[Audiobooks ed02e785] Conversion completed: Dracula (1 file(s), aac @ 196k -> aac @ 65k), 548.2 MB -> 182.0 MB, 67% smaller, took 4m 53s
-All work finished: 1 converted (548.2 MB -> 182.0 MB, 67% smaller), 0 metadata embed(s), 0 failed
+[Audiobooks ed02e785] Conversion completed: Dracula (1 file(s), aac @ 196k -> aac @ 65k), 548.2 MB -> 182.0 MB, 366.2 MB (67%) smaller, took 4m 53s
+All work finished: 1 converted (548.2 MB -> 182.0 MB, 366.2 MB (67%) smaller), 0 metadata embed(s), 0 failed
 ```
+
+Multi-file books show the combined size of all parts on the start line, e.g. `Starting conversion: Book (12 files, 412.3 MB, source 128k -> m4b @ 64k)`. A total is only shown when Audiobookshelf reports a size for every file; otherwise the line says `size unknown` and the completion line leaves sizes out.
 
 ## Housekeeping
 

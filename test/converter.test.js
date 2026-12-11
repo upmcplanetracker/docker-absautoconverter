@@ -643,8 +643,27 @@ test('the completion line shows before and after file size and how long it took'
   client.getItemDetails = async () => ({ updatedAt: 2, metadata: {}, files: [{ path: '/x/a.m4b', codec: 'aac', bitrateKbps: 64, sizeBytes: 200 * MB, metaTags: {} }] });
   await converter.handleTaskFinished('s', {});
   assert.ok(logs.includes(
-    '[Audiobooks lib] Conversion completed: Book s (1 file(s), aac @ 128k -> aac @ 64k), 400.0 MB -> 200.0 MB, 50% smaller, took 4m 29s',
+    '[Audiobooks lib] Conversion completed: Book s (1 file(s), aac @ 128k -> aac @ 64k), 400.0 MB -> 200.0 MB, 200.0 MB (50%) smaller, took 4m 29s',
   ));
+});
+
+test('start lines show the total size of the files being converted', async () => {
+  const multi = mp3s(3);
+  multi.files.forEach((f) => { f.sizeBytes = 100 * MB; });
+  const single = { updatedAt: 1, metadata: {}, files: [{ path: '/x/a.m4b', codec: 'aac', bitrateKbps: 128, sizeBytes: 400 * MB, metaTags: {} }] };
+  const { converter, logs } = setup({ multi: [item('a')], single: [item('s')], details: { a: multi, s: single } }, capConfig);
+  await converter.runCycle();
+  assert.ok(logs.some((l) => l.includes('Starting conversion: Book a (3 files, 300.0 MB, source 128k ->')), logs.join('\n'));
+  assert.ok(logs.some((l) => l.includes('Starting single-file conversion: Book s (aac @ 128k, 400.0 MB ->')), logs.join('\n'));
+});
+
+test('start lines say "size unknown" when any file size is missing', async () => {
+  const multi = mp3s(2);
+  multi.files[0].sizeBytes = 100 * MB; // second file has no size: no partial total
+  const { converter, logs } = setup({ multi: [item('a')], single: [item('s')], details: { a: multi, s: staleSingle(1) } }, capConfig);
+  await converter.runCycle();
+  assert.ok(logs.some((l) => l.includes('Starting conversion: Book a (2 files, size unknown, source')), logs.join('\n'));
+  assert.ok(logs.some((l) => /Starting single-file conversion: Book s \(aac @ [^,]+, size unknown ->/.test(l)), logs.join('\n'));
 });
 
 test('the completion line leaves sizes out when Audiobookshelf has none', async () => {
@@ -709,7 +728,7 @@ test('one summary line once the last pending job of a batch finishes', async () 
   assert.equal(await converter.handleTaskFinished('a', {}), false);
   assert.equal(logs.some((l) => /All work finished/.test(l)), false);
   assert.equal(await converter.handleTaskFinished('b', {}), true);
-  assert.equal(logs.at(-1), 'All work finished: 2 converted (400.0 MB -> 200.0 MB, 50% smaller), 1 metadata embed(s), 0 failed');
+  assert.equal(logs.at(-1), 'All work finished: 2 converted (400.0 MB -> 200.0 MB, 200.0 MB (50%) smaller), 1 metadata embed(s), 0 failed');
 
   // Nothing new to do: an idle cycle logs no second summary
   client.listItems = async () => ({ items: [], hasMore: false });
