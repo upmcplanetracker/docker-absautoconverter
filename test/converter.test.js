@@ -666,6 +666,19 @@ test('start lines say "size unknown" when any file size is missing', async () =>
   assert.ok(logs.some((l) => /Starting single-file conversion: Book s \(aac @ [^,]+, size unknown ->/.test(l)), logs.join('\n'));
 });
 
+test('a multi-file merge compares the total of all parts with the single m4b', async () => {
+  const clock = fakeClock();
+  const parts = mp3s(3);
+  parts.files.forEach((f) => { f.sizeBytes = 100 * MB; });
+  const { converter, client, logs } = setup({ multi: [item('a')], details: { a: parts } }, {}, null, clock.now);
+  await converter.runCycle();
+  assert.ok(logs.some((l) => l.includes('Starting conversion: Book a (3 files, 300.0 MB,')), logs.join('\n'));
+  clock.advance(60);
+  client.getItemDetails = async () => ({ updatedAt: 2, metadata: {}, files: [{ path: '/lib/x/a.m4b', codec: 'aac', bitrateKbps: 128, sizeBytes: 120 * MB, metaTags: {} }] });
+  await converter.handleTaskFinished('a', {});
+  assert.ok(logs.some((l) => l.includes('Conversion completed: Book a (3 file(s), mp3 @ 128k -> aac @ 128k), 300.0 MB -> 120.0 MB, 180.0 MB (60%) smaller')), logs.join('\n'));
+});
+
 test('the completion line leaves sizes out when Audiobookshelf has none', async () => {
   const clock = fakeClock();
   const { converter, client, logs } = setup({ single: [item('s')], details: { s: staleSingle(1) } }, capConfig, null, clock.now);

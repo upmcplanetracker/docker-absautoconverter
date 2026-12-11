@@ -149,6 +149,7 @@
 - [x] `media.describeTotalSize` (null on any unknown size) + tests
 - [x] `describeSizeChange` adds absolute difference, `<1%` and `same size` cases + tests
 - [x] Total size on "Starting conversion" and "Starting single-file conversion" lines, `size unknown` fallback + tests
+- [x] Multi-file merge (many → one) completion test: total of all parts vs the single m4b
 - [x] CONFIGURATION.md example log
 - [x] lint + full test run
 - [x] Branch, push, open PR
