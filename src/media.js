@@ -50,19 +50,31 @@ function formatBytes(bytes) {
 }
 
 /**
- * Size change for the completion line, e.g. "412.3 MB -> 206.1 MB, 50% smaller".
+ * Total size of an item's audio files for the "Starting …" lines, e.g. 412.3 MB.
+ * @param {Array<{ sizeBytes?: number | null }>} files
+ * @returns {string | null} null when any file's size is unknown
+ */
+function describeTotalSize(files) {
+  const total = totalSizeBytes(files);
+  return total === null ? null : formatBytes(total);
+}
+
+/**
+ * Size change with absolute and relative difference, for the completion and
+ * summary lines, e.g. "412.3 MB -> 206.1 MB, 206.2 MB (50%) smaller".
+ * A change that rounds to 0% but isn't zero shows as "<1%".
  * @param {number | null | undefined} beforeBytes
  * @param {number | null | undefined} afterBytes
  * @returns {string | null} null when either size is unknown
  */
 function describeSizeChange(beforeBytes, afterBytes) {
   if (!(beforeBytes > 0) || !(afterBytes > 0)) return null;
-  const pct = Math.round((1 - afterBytes / beforeBytes) * 100);
-  let change;
-  if (pct > 0) change = `${pct}% smaller`;
-  else if (pct < 0) change = `${-pct}% larger`;
-  else change = 'about the same size';
-  return `${formatBytes(beforeBytes)} -> ${formatBytes(afterBytes)}, ${change}`;
+  const sizes = `${formatBytes(beforeBytes)} -> ${formatBytes(afterBytes)}`;
+  const delta = afterBytes - beforeBytes;
+  if (delta === 0) return `${sizes}, same size`;
+  const pct = Math.round((Math.abs(delta) / beforeBytes) * 100);
+  const pctText = pct === 0 ? '<1%' : `${pct}%`;
+  return `${sizes}, ${formatBytes(Math.abs(delta))} (${pctText}) ${delta < 0 ? 'smaller' : 'larger'}`;
 }
 
 /**
@@ -244,6 +256,7 @@ module.exports = {
   totalSizeBytes,
   formatBytes,
   describeSizeChange,
+  describeTotalSize,
   isM4bPath,
   singleFileTargetKbps,
   multiFileBitrate,

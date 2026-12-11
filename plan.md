@@ -343,3 +343,17 @@ the combined listing is empty, or for IDs with an encode/embed in flight
 (e.g. an unmounted drive) are still listed, so their entries are kept. The
 result shows up in the summary line: `No audiobooks to convert (pruned 3
 deleted book(s))` or `…started, pruned 3 deleted book(s)`.
+
+## Size on start and completion lines (Dec 2026)
+
+Completion lines already showed `before -> after, N% smaller`, but the start
+line gave no size and the change had no absolute figure. Start lines now carry
+the total size of the files being converted (`12 files, 412.3 MB` for
+multi-file books, `aac @ 196k, 548.2 MB` for single files, `size unknown` when
+any file lacks a size, since a partial total would mislead). Completion and
+"All work finished" lines read `548.2 MB -> 182.0 MB, 366.2 MB (67%) smaller`;
+a change that rounds to 0% shows as `<1%`, and identical sizes as `same size`.
+The `DO_NOT_MERGE_M4B` skip line also shows file count and total size
+(`Skipping (contains an m4b file): Book (4 files, 380.2 MB)`), logged once
+per book like before. Metadata embeds are unchanged (no re-encode, no meaningful size change). Sizes
+come from the existing `getItemDetails` data, so no extra requests.

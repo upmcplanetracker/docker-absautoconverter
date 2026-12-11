@@ -143,3 +143,14 @@
 - [x] `Converter.pruneDeleted` at the end of each cycle; skipped on listing error, empty listing, or in-flight books + tests
 - [x] Result added to the cycle summary line (`pruned N deleted book(s)`) + tests
 - [x] lint + full test run
+
+## Size on start and completion lines
+
+- [x] `media.describeTotalSize` (null on any unknown size) + tests
+- [x] `describeSizeChange` adds absolute difference, `<1%` and `same size` cases + tests
+- [x] Total size on "Starting conversion" and "Starting single-file conversion" lines, `size unknown` fallback + tests
+- [x] Multi-file merge (many → one) completion test: total of all parts vs the single m4b
+- [x] `DO_NOT_MERGE_M4B` skip line shows file count and total size + test
+- [x] CONFIGURATION.md example log
+- [x] lint + full test run
+- [x] Branch, push, open PR

@@ -153,6 +153,16 @@ test('DO_NOT_MERGE_M4B skips books with m4b parts and remembers them', async () 
   assert.equal(converter.scanCache.get(SKIPPED_M4B, 'a'), 1);
 });
 
+test('the DO_NOT_MERGE_M4B skip line shows file count and total size', async () => {
+  const MiB = 1024 ** 2;
+  const sized = { updatedAt: 1, metadata: {}, files: [{ path: '/x/1.m4b', sizeBytes: 300 * MiB }, { path: '/x/2.mp3', sizeBytes: 80 * MiB }] };
+  const unsized = { updatedAt: 1, metadata: {}, files: [{ path: '/x/1.m4b', sizeBytes: 300 * MiB }, { path: '/x/2.mp3' }] };
+  const { converter, logs } = setup({ multi: [item('a'), item('b')], details: { a: sized, b: unsized } }, { doNotMergeM4b: true });
+  await converter.runCycle();
+  assert.ok(logs.some((l) => l.endsWith('Skipping (contains an m4b file): Book a (2 files, 380.0 MB)')), logs.join('\n'));
+  assert.ok(logs.some((l) => l.endsWith('Skipping (contains an m4b file): Book b (2 files, size unknown)')), logs.join('\n'));
+});
+
 test('single-file conversion uses leftover slots and never upscales', async () => {
   const single = { updatedAt: 1, metadata: {}, files: [{ path: '/x/a.mp3', codec: 'mp3', bitrateKbps: 32, metaTags: {} }] };
   const { converter, client } = setup({ single: [item('s')], details: { s: single } }, { convertNonM4b: true });
@@ -643,8 +653,40 @@ test('the completion line shows before and after file size and how long it took'
   client.getItemDetails = async () => ({ updatedAt: 2, metadata: {}, files: [{ path: '/x/a.m4b', codec: 'aac', bitrateKbps: 64, sizeBytes: 200 * MB, metaTags: {} }] });
   await converter.handleTaskFinished('s', {});
   assert.ok(logs.includes(
-    '[Audiobooks lib] Conversion completed: Book s (1 file(s), aac @ 128k -> aac @ 64k), 400.0 MB -> 200.0 MB, 50% smaller, took 4m 29s',
+    '[Audiobooks lib] Conversion completed: Book s (1 file(s), aac @ 128k -> aac @ 64k), 400.0 MB -> 200.0 MB, 200.0 MB (50%) smaller, took 4m 29s',
   ));
+});
+
+test('start lines show the total size of the files being converted', async () => {
+  const multi = mp3s(3);
+  multi.files.forEach((f) => { f.sizeBytes = 100 * MB; });
+  const single = { updatedAt: 1, metadata: {}, files: [{ path: '/x/a.m4b', codec: 'aac', bitrateKbps: 128, sizeBytes: 400 * MB, metaTags: {} }] };
+  const { converter, logs } = setup({ multi: [item('a')], single: [item('s')], details: { a: multi, s: single } }, capConfig);
+  await converter.runCycle();
+  assert.ok(logs.some((l) => l.includes('Starting conversion: Book a (3 files, 300.0 MB, source 128k ->')), logs.join('\n'));
+  assert.ok(logs.some((l) => l.includes('Starting single-file conversion: Book s (aac @ 128k, 400.0 MB ->')), logs.join('\n'));
+});
+
+test('start lines say "size unknown" when any file size is missing', async () => {
+  const multi = mp3s(2);
+  multi.files[0].sizeBytes = 100 * MB; // second file has no size: no partial total
+  const { converter, logs } = setup({ multi: [item('a')], single: [item('s')], details: { a: multi, s: staleSingle(1) } }, capConfig);
+  await converter.runCycle();
+  assert.ok(logs.some((l) => l.includes('Starting conversion: Book a (2 files, size unknown, source')), logs.join('\n'));
+  assert.ok(logs.some((l) => /Starting single-file conversion: Book s \(aac @ [^,]+, size unknown ->/.test(l)), logs.join('\n'));
+});
+
+test('a multi-file merge compares the total of all parts with the single m4b', async () => {
+  const clock = fakeClock();
+  const parts = mp3s(3);
+  parts.files.forEach((f) => { f.sizeBytes = 100 * MB; });
+  const { converter, client, logs } = setup({ multi: [item('a')], details: { a: parts } }, {}, null, clock.now);
+  await converter.runCycle();
+  assert.ok(logs.some((l) => l.includes('Starting conversion: Book a (3 files, 300.0 MB,')), logs.join('\n'));
+  clock.advance(60);
+  client.getItemDetails = async () => ({ updatedAt: 2, metadata: {}, files: [{ path: '/lib/x/a.m4b', codec: 'aac', bitrateKbps: 128, sizeBytes: 120 * MB, metaTags: {} }] });
+  await converter.handleTaskFinished('a', {});
+  assert.ok(logs.some((l) => l.includes('Conversion completed: Book a (3 file(s), mp3 @ 128k -> aac @ 128k), 300.0 MB -> 120.0 MB, 180.0 MB (60%) smaller')), logs.join('\n'));
 });
 
 test('the completion line leaves sizes out when Audiobookshelf has none', async () => {
@@ -709,7 +751,7 @@ test('one summary line once the last pending job of a batch finishes', async () 
   assert.equal(await converter.handleTaskFinished('a', {}), false);
   assert.equal(logs.some((l) => /All work finished/.test(l)), false);
   assert.equal(await converter.handleTaskFinished('b', {}), true);
-  assert.equal(logs.at(-1), 'All work finished: 2 converted (400.0 MB -> 200.0 MB, 50% smaller), 1 metadata embed(s), 0 failed');
+  assert.equal(logs.at(-1), 'All work finished: 2 converted (400.0 MB -> 200.0 MB, 200.0 MB (50%) smaller), 1 metadata embed(s), 0 failed');
 
   // Nothing new to do: an idle cycle logs no second summary
   client.listItems = async () => ({ items: [], hasMore: false });

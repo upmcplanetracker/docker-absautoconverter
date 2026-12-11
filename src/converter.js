@@ -789,14 +789,15 @@ class Converter {
           const files = details.files;
 
           if (this.config.doNotMergeM4b && files.some((f) => media.isM4bPath(f.path))) {
-            log(`Skipping (contains an m4b file): ${item.title}`);
+            log(`Skipping (contains an m4b file): ${item.title} (${files.length} files, ${media.describeTotalSize(files) || 'size unknown'})`);
             this.scanCache.set(SKIPPED_M4B, item.id, item.updatedAt);
             continue;
           }
 
           const sourceKbps = media.sourceKbpsOf(files);
           const kbps = media.multiFileBitrate(this.config, sourceKbps);
-          log(`Starting conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${files.length} files, source ${sourceKbps ? sourceKbps + 'k' : 'unknown'} -> ${this.describeTarget(kbps)})`);
+          const totalSize = media.describeTotalSize(files) || 'size unknown';
+          log(`Starting conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${files.length} files, ${totalSize}, source ${sourceKbps ? sourceKbps + 'k' : 'unknown'} -> ${this.describeTarget(kbps)})`);
           if (await this.startEncode(libraryId, item, kbps, files, false)) {
             slots--;
             started++;
@@ -878,7 +879,8 @@ class Converter {
           if (decision.convert) {
             if (slots <= 0) continue; // no free slot, pick it up next cycle
             const kbps = media.singleFileBitrate(config, file.bitrateKbps);
-            log(`Starting single-file conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${codec} @ ${sourceText} -> ${this.describeTarget(kbps)})`);
+            const totalSize = media.describeTotalSize(files) || 'size unknown';
+            log(`Starting single-file conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${codec} @ ${sourceText}, ${totalSize} -> ${this.describeTarget(kbps)})`);
             if (await this.startEncode(libraryId, item, kbps, files, true)) {
               slots--;
               started++;
