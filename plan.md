@@ -353,5 +353,7 @@ multi-file books, `aac @ 196k, 548.2 MB` for single files, `size unknown` when
 any file lacks a size, since a partial total would mislead). Completion and
 "All work finished" lines read `548.2 MB -> 182.0 MB, 366.2 MB (67%) smaller`;
 a change that rounds to 0% shows as `<1%`, and identical sizes as `same size`.
-Metadata embeds are unchanged (no re-encode, no meaningful size change). Sizes
+The `DO_NOT_MERGE_M4B` skip line also shows file count and total size
+(`Skipping (contains an m4b file): Book (4 files, 380.2 MB)`), logged once
+per book like before. Metadata embeds are unchanged (no re-encode, no meaningful size change). Sizes
 come from the existing `getItemDetails` data, so no extra requests.

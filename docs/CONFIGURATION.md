@@ -82,7 +82,7 @@ With `SCAN_CACHE_PATH` set, every encode and embed is saved before it is request
 All work finished: 1 converted (548.2 MB -> 182.0 MB, 366.2 MB (67%) smaller), 0 metadata embed(s), 0 failed
 ```
 
-Multi-file books show the combined size of all parts on the start line, e.g. `Starting conversion: Book (12 files, 412.3 MB, source 128k -> m4b @ 64k)`. A total is only shown when Audiobookshelf reports a size for every file; otherwise the line says `size unknown` and the completion line leaves sizes out.
+Multi-file books show the combined size of all parts on the start line, e.g. `Starting conversion: Book (12 files, 412.3 MB, source 128k -> m4b @ 64k)`. A total is only shown when Audiobookshelf reports a size for every file; otherwise the line says `size unknown` and the completion line leaves sizes out. With `DO_NOT_MERGE_M4B=true`, skipped books log the same file count and total: `Skipping (contains an m4b file): Book (4 files, 380.2 MB)`.
 
 ## Housekeeping
 

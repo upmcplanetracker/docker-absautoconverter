@@ -789,7 +789,7 @@ class Converter {
           const files = details.files;
 
           if (this.config.doNotMergeM4b && files.some((f) => media.isM4bPath(f.path))) {
-            log(`Skipping (contains an m4b file): ${item.title}`);
+            log(`Skipping (contains an m4b file): ${item.title} (${files.length} files, ${media.describeTotalSize(files) || 'size unknown'})`);
             this.scanCache.set(SKIPPED_M4B, item.id, item.updatedAt);
             continue;
           }

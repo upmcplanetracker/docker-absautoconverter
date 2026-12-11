@@ -153,6 +153,16 @@ test('DO_NOT_MERGE_M4B skips books with m4b parts and remembers them', async () 
   assert.equal(converter.scanCache.get(SKIPPED_M4B, 'a'), 1);
 });
 
+test('the DO_NOT_MERGE_M4B skip line shows file count and total size', async () => {
+  const MiB = 1024 ** 2;
+  const sized = { updatedAt: 1, metadata: {}, files: [{ path: '/x/1.m4b', sizeBytes: 300 * MiB }, { path: '/x/2.mp3', sizeBytes: 80 * MiB }] };
+  const unsized = { updatedAt: 1, metadata: {}, files: [{ path: '/x/1.m4b', sizeBytes: 300 * MiB }, { path: '/x/2.mp3' }] };
+  const { converter, logs } = setup({ multi: [item('a'), item('b')], details: { a: sized, b: unsized } }, { doNotMergeM4b: true });
+  await converter.runCycle();
+  assert.ok(logs.some((l) => l.endsWith('Skipping (contains an m4b file): Book a (2 files, 380.0 MB)')), logs.join('\n'));
+  assert.ok(logs.some((l) => l.endsWith('Skipping (contains an m4b file): Book b (2 files, size unknown)')), logs.join('\n'));
+});
+
 test('single-file conversion uses leftover slots and never upscales', async () => {
   const single = { updatedAt: 1, metadata: {}, files: [{ path: '/x/a.mp3', codec: 'mp3', bitrateKbps: 32, metaTags: {} }] };
   const { converter, client } = setup({ single: [item('s')], details: { s: single } }, { convertNonM4b: true });
