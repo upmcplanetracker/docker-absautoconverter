@@ -21,3 +21,11 @@ Set at least `DOMAIN` (your ABS URL), `LIBRARY_ID`, and an ABS **admin** API tok
 ## Documentation
 
 See **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)** for how it works, every environment variable, how failures are handled, an example log and housekeeping.
+
+## License
+
+MIT for my own changes only. The original code from [cutzenfriend/docker-absautoconverter](https://github.com/cutzenfriend/docker-absautoconverter) has no open-source license and isn't covered. See [LICENSE](LICENSE).
+
+## Hobby project
+
+I'm a hobbyist. This isn't meant for sale, and I never intend to make money from this fork. No thanks needed: I'm not doing this for attention.
