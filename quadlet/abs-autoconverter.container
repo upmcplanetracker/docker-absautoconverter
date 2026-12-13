@@ -89,6 +89,12 @@ Environment=CONVERSION_LOG_PATH=/data/conversions.log
 # Environment=CONVERT_NON_M4B=false
 # Environment=EMBED_METADATA=false
 # Environment=DO_NOT_MERGE_M4B=false
+# Leave books with this ABS tag alone (comma-separated for several)
+# Environment=EXCLUDE_TAG=no-convert
+# Minutes a new book is left alone after ABS adds it, e.g. to tag it first (default 0)
+# Environment=NEW_BOOK_HOLD_MINUTES=30
+# Only start conversions in these local hours (unset = any hour)
+# Environment=ENCODE_HOURS=1-7
 # Environment=LOG_PROGRESS=true
 # List every unchanged book skipped, each scheduled cycle
 # Environment=LOG_SKIPS=true

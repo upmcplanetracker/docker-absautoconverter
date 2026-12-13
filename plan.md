@@ -37,6 +37,7 @@ src/media.js          pure helpers: bitrate choice, tag diff, sizes, outcome eva
 src/converter.js      Converter: one cycle = outcomes, multi-file, single-file, prune
 src/progress-feed.js  ABS Socket.IO feed: task_progress, task_finished
 src/notify.js         Apprise API notifications
+src/encode-hours.js   ENCODE_HOURS parsing and window checks
 test/*.test.js        node:test unit tests
 ```
 
@@ -412,3 +413,54 @@ a standalone script before fixing.
 - `PRUNE_DELETED` can't tell "deleted from ABS" from "library removed from `LIBRARY_ID`": removing a library forgets its books' records. Documented.
 - An ABS restart mid-encode makes ABS drop the task; the outcome is judged failed and counted. Visible in the log, and the count resets on a metadata edit.
 - `DOMAIN` with embedded credentials is printed in the startup config line. Out of scope (not loss/crash/duplication); use a header-free URL.
+
+## Length check, exclude tag, encode hours (Dec 2026)
+
+### 1. Length check on finished encodes
+
+**Problem.** ABS writes the new m4b over the original in place. An encode is
+judged by file count, `.m4b` and bitrate only, so one that stops early but
+exits cleanly passes as converted and the complete book is gone.
+
+| Piece | Change |
+|-------|--------|
+| `AbsClient.getItemDetails` | Keep each audio file's `duration` (seconds) as `durationSec` |
+| `media.summarizeAudioFiles` | `durationSec` = total length, null if any file's is unknown; saved in `pending.before` and the conversion log |
+| `media.evaluateEncodeOutcome` | `lengthMatched`: result within `max(1%, 30 s)` of the source; null when either length is unknown (also old pending entries) |
+| `Converter.resolveEncodeOutcome` | A wrong length is never "converted": logged as a WARNING with both lengths, conversion-log entry with `lengthMismatch: true`, Apprise `failure` notification, book blocked at once (`FailureTracker.block`) so it is never re-encoded from the damaged file; `encoded` record kept. Counted as "wrong length" in the batch summary |
+| Tolerance | Constant, not a setting: merges of many parts add encoder padding per file; a truncation is normally far larger |
+
+### 2. `EXCLUDE_TAG`
+
+| Piece | Change |
+|-------|--------|
+| Config | `EXCLUDE_TAG`: one or more ABS tags, comma-separated, case-insensitive. Unset = nothing excluded |
+| `AbsClient.listItems` | Item gets `tags` from `media.tags` (in ABS's minified and expanded JSON) |
+| `Converter` | Multi-file and single-file scans skip a tagged book before any request: no conversion, no metadata embed. Not cached, so removing the tag makes it eligible at once. Skip line logged once per book version (shared with the failure-limit skip line). Work already in flight is still judged |
+
+### 3. `ENCODE_HOURS`
+
+| Piece | Change |
+|-------|--------|
+| `src/encode-hours.js` (new) | Parse `H-H[,H-H…]` (local hours 0-24, start inclusive, end exclusive, may wrap midnight, e.g. `22-6`); `contains(date)`; `describe()` |
+| Config | `ENCODE_HOURS` unset (default) = encode around the clock. Invalid ranges are a config error |
+| `Converter.runCycleSteps` | Outside the hours no conversion starts (scheduled or backfill): slots = 0, one log line per scheduled cycle. Metadata embeds (seconds each) and outcome checks still run. Encodes already running finish |
+| `index.js` | One extra cron job per range start (`0 H * * *`), so a cycle runs when the window opens even if `CRON_SETTING` doesn't fall inside it |
+| Dry run | Ignores the hours like other limits, but says it would be outside them |
+
+### Docs
+
+CONFIGURATION.md (how it works, env table, failures, example log, new sections), Compose, Quadlet.
+
+### 4. `NEW_BOOK_HOLD_MINUTES`
+
+**Problem.** A book added just before a scheduled cycle can be converted
+before anyone has time to tag it `EXCLUDE_TAG` (or fix its metadata).
+
+| Piece | Change |
+|-------|--------|
+| Config | `NEW_BOOK_HOLD_MINUTES`, default `0` (off), max `10080` (a week) |
+| `AbsClient.listItems` | Item gets `addedAt` (ABS `createdAt`, ms; in every item JSON shape) |
+| `Converter` | Both scans skip a book whose `addedAt` + hold is still ahead: no conversion, no embed, no request. Checked after `EXCLUDE_TAG`, so a tag added during the hold wins. Not cached; logged once per book version with the time the hold ends. Unknown `addedAt` = not held. Earliest hold end of the cycle kept as `nextHoldEnd` |
+| `index.js` | A one-shot timer runs a cycle when the earliest hold ends (only moved earlier, never cleared by a cycle that didn't reach the held books), so a 6-hourly `CRON_SETTING` doesn't add hours to the hold. A timer firing during a cycle runs once that cycle ends. `Next run` includes it |
+| State | None: the hold is computed from ABS's own timestamp, so restarts don't reset it |

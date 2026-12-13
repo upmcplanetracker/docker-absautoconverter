@@ -3,6 +3,7 @@
 const fs = require('fs');
 const nodePath = require('path');
 const cron = require('node-cron');
+const { EncodeHours } = require('./encode-hours');
 
 class ConfigError extends Error {
   /** @param {string[]} errors */
@@ -144,6 +145,19 @@ function loadConfig(env, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) 
     warnings.push('BACKFILL_SLOTS has no effect with DRY_RUN=true, disabling');
   }
 
+  // ENCODE_HOURS: unset = conversions may start at any hour
+  let encodeHours = null;
+  if (raw('ENCODE_HOURS')) {
+    try {
+      encodeHours = EncodeHours.parse(raw('ENCODE_HOURS'));
+    } catch (error) {
+      errors.push(`ENCODE_HOURS ${error.message} (got "${raw('ENCODE_HOURS')}")`);
+    }
+  }
+
+  // EXCLUDE_TAG: ABS tags that keep a book untouched, compared case-insensitively
+  const excludeTags = [...new Set(raw('EXCLUDE_TAG').split(',').map((t) => t.trim().toLowerCase()).filter(Boolean))];
+
   const config = {
     domain,
     libraryIds,
@@ -176,6 +190,10 @@ function loadConfig(env, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) 
     maxPendingEmbeds: int('MAX_PENDING_EMBEDS', 10, 1),
     healthMaxCycleMinutes: int('HEALTH_MAX_CYCLE_MINUTES', 180, 1),
     healthFile: path('HEALTH_FILE') || '/tmp/abs-autoconverter-health.json',
+    encodeHours,
+    excludeTags,
+    // 10080 = a week; keeps the hold-end timer well under Node's 2^31-1 ms limit
+    newBookHoldMinutes: int('NEW_BOOK_HOLD_MINUTES', 0, 0, 10080),
   };
 
   // Two settings naming one file overwrite each other's state
@@ -243,6 +261,9 @@ function describeConfig(config) {
     `CONVERT_SINGLE_FILES: ${onOff(config.convertSingleFiles)}, CONVERT_NON_M4B: ${onOff(config.convertNonM4b)}, EMBED_METADATA: ${onOff(config.embedMetadata)}, DO_NOT_MERGE_M4B: ${onOff(config.doNotMergeM4b)}`,
     `HTTP_TIMEOUT_MS: ${config.httpTimeoutMs}`,
     `LOG_SKIPS: ${onOff(config.logSkips)}`,
+    `ENCODE_HOURS: ${config.encodeHours ? `${config.encodeHours.describe()} (new conversions only start in these hours)` : 'not set (any hour)'}`,
+    `NEW_BOOK_HOLD_MINUTES: ${config.newBookHoldMinutes > 0 ? `${config.newBookHoldMinutes} (new books are left alone this long after being added)` : '0 (off)'}`,
+    `EXCLUDE_TAG: ${config.excludeTags.length > 0 ? `${config.excludeTags.join(', ')} (books with these tags are left alone)` : 'not set'}`,
     `LOG_PROGRESS: ${onOff(config.logProgress)}`,
     `PRUNE_DELETED: ${onOff(config.pruneDeleted)}${config.pruneDeleted ? ' (forget books removed from Audiobookshelf, once per cycle)' : ''}`,
     `SINGLE_FILE_CHECK_BUDGET: ${config.singleFileCheckBudget}`,

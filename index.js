@@ -13,6 +13,8 @@ const { saveJsonAtomic, assertWritable, PersistError } = require('./src/persist'
 
 const HEARTBEAT_INTERVAL_MS = 30 * 1000;
 const SHUTDOWN_GRACE_MS = 20 * 1000;
+/** runCycle() reason for the NEW_BOOK_HOLD_MINUTES timer */
+const HOLD_ENDED = 'hold ended';
 
 let config;
 try {
@@ -97,6 +99,11 @@ let currentCycle = null;
 let shuttingDown = false;
 /** An encode finished while a cycle was running; backfill once it ends */
 let backfillWanted = false;
+/** A NEW_BOOK_HOLD_MINUTES hold ended while a cycle was running; run once it ends */
+let holdRunWanted = false;
+/** One-shot timer for the earliest hold end, and that end (ms) */
+let holdTimer = null;
+let holdTimerAt = null;
 
 /**
  * Run one cycle unless one is already running (single-flight), so a slow
@@ -111,13 +118,20 @@ function runCycle(reason) {
       backfillWanted = true;
       return currentCycle;
     }
+    if (reason === HOLD_ENDED) {
+      holdRunWanted = true;
+      return currentCycle;
+    }
     log(`Previous cycle still running (started ${cycleStartedAt.toISOString()}), skipping ${reason} run`);
     return currentCycle;
   }
   cycleStartedAt = new Date();
   cycleStartedMono = monotonicMs();
   currentCycle = converter.runCycle({ backfill })
-    .then((batchDone) => { if (!backfill || batchDone) logNextRun(); })
+    .then((batchDone) => {
+      scheduleHoldEnd();
+      if (!backfill || batchDone) logNextRun();
+    })
     .catch((error) => log(`Unhandled error in conversion cycle: ${describeError(error)}`))
     .finally(() => {
       cycleStartedAt = null;
@@ -127,9 +141,33 @@ function runCycle(reason) {
       if (backfillWanted) {
         backfillWanted = false;
         runCycle('backfill');
+      } else if (holdRunWanted) {
+        holdRunWanted = false;
+        runCycle(HOLD_ENDED);
       }
     });
   return currentCycle;
+}
+
+/**
+ * NEW_BOOK_HOLD_MINUTES: run a cycle when the earliest hold seen ends, so a
+ * sparse CRON_SETTING doesn't stretch the hold. The timer only ever moves
+ * earlier: a cycle that stopped before reaching a held book (slots full)
+ * reports no hold, which must not cancel one already set.
+ */
+function scheduleHoldEnd() {
+  const end = converter.nextHoldEnd;
+  if (shuttingDown || end === null) return;
+  if (holdTimer && holdTimerAt <= end) return;
+  clearTimeout(holdTimer);
+  holdTimerAt = end;
+  // A second past the end, so the book is no longer held when the cycle looks;
+  // at most a week away (NEW_BOOK_HOLD_MINUTES max), well within Node's timer limit
+  holdTimer = setTimeout(() => {
+    holdTimer = null;
+    holdTimerAt = null;
+    runCycle(HOLD_ENDED);
+  }, Math.max(end - Date.now(), 0) + 1000);
 }
 
 /**
@@ -163,12 +201,19 @@ writeHeartbeat();
 const heartbeat = setInterval(writeHeartbeat, HEARTBEAT_INTERVAL_MS);
 
 const task = cron.schedule(config.cronSetting, () => runCycle('scheduled'), { name: 'abs-autoconverter', noOverlap: true });
+// ENCODE_HOURS: also run a cycle as each range opens, so the window isn't
+// wasted when no CRON_SETTING time falls inside it
+const windowTasks = config.encodeHours
+  ? config.encodeHours.openingHours().map((hour) => cron.schedule(`0 ${hour} * * *`, () => runCycle('encode hours opened'), { name: `abs-autoconverter-hours-${hour}`, noOverlap: true }))
+  : [];
 log('Scheduler started');
 
 /** Log when the next scheduled cycle runs (local time, same format as log lines). */
 function logNextRun() {
   if (shuttingDown) return;
-  const next = task.getNextRun();
+  // Earliest of the schedule, any ENCODE_HOURS opening and a hold ending
+  const next = [...[task, ...windowTasks].map((t) => t.getNextRun()), holdTimerAt ? new Date(holdTimerAt + 1000) : null].filter(Boolean)
+    .reduce((earliest, d) => (!earliest || d < earliest ? d : earliest), null);
   if (next) log(`Next run: ${formatTimestamp(next)}`);
 }
 if (config.runOnStart) runCycle('startup');
@@ -185,6 +230,8 @@ async function shutdown(signal) {
   shuttingDown = true;
   log(`${signal} received, shutting down`);
   task.stop();
+  for (const windowTask of windowTasks) windowTask.stop();
+  clearTimeout(holdTimer);
   clearInterval(heartbeat);
   if (progressFeed) progressFeed.stop();
   if (currentCycle) {

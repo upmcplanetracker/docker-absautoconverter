@@ -4,6 +4,13 @@
 const SINGLE_FILE_TOLERANCE = 1.1;
 /** Default when neither source nor target bitrate is known */
 const FALLBACK_KBPS = 128;
+/**
+ * A finished encode may differ in length from its source by this share or
+ * LENGTH_TOLERANCE_MIN_SEC, whichever is larger. Merging many parts adds a
+ * little encoder padding per file; a truncated encode is normally far off.
+ */
+const LENGTH_TOLERANCE_RATIO = 0.01;
+const LENGTH_TOLERANCE_MIN_SEC = 30;
 
 /**
  * Highest known bitrate across an item's audio files, in kbps.
@@ -30,6 +37,34 @@ function totalSizeBytes(files) {
     total += f.sizeBytes;
   }
   return total;
+}
+
+/**
+ * Total length of an item's audio files in seconds, or null if any file's
+ * length is unknown (a partial total would fail the length check wrongly).
+ * @param {Array<{ durationSec?: number | null }>} files
+ * @returns {number | null}
+ */
+function totalDurationSec(files) {
+  if (!files || files.length === 0) return null;
+  let total = 0;
+  for (const f of files) {
+    if (!(f.durationSec > 0)) return null;
+    total += f.durationSec;
+  }
+  return total;
+}
+
+/**
+ * Whether an encode kept the book's length.
+ * @param {number | null | undefined} beforeSec
+ * @param {number | null | undefined} afterSec
+ * @returns {boolean | null} null when either length is unknown
+ */
+function lengthMatches(beforeSec, afterSec) {
+  if (!(beforeSec > 0) || !(afterSec > 0)) return null;
+  const tolerance = Math.max(beforeSec * LENGTH_TOLERANCE_RATIO, LENGTH_TOLERANCE_MIN_SEC);
+  return Math.abs(afterSec - beforeSec) <= tolerance;
 }
 
 const SIZE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -92,6 +127,7 @@ function summarizeAudioFiles(files) {
     codec: first.codec,
     bitrate: kbps ? `${kbps}k` : null,
     sizeBytes: totalSizeBytes(files),
+    durationSec: totalDurationSec(files),
     channels: first.channels,
   };
 }
@@ -223,9 +259,13 @@ function getMetadataDifferences(metadata, metaTags) {
  * item's files: multi-file → exactly one file now; single-file → one m4b at
  * or below the requested bitrate (+10%). With CODEC=copy the bitrate is not
  * applied, so one m4b is enough and no bitrate is compared.
- * @param {{ singleFile?: boolean, requestedKbps: number, codec?: string | null }} pending
- * @param {Array<{ path: string | null, bitrateKbps: number | null }>} files
- * @returns {{ succeeded: boolean, bitrateMatched: boolean | null }}
+ *
+ * `lengthMatched` compares the result's length with the source's
+ * (`pending.before.durationSec`); false means ABS replaced the book with a
+ * file of the wrong length, which the caller must not count as converted.
+ * @param {{ singleFile?: boolean, requestedKbps: number, codec?: string | null, before?: { durationSec?: number | null } | null }} pending
+ * @param {Array<{ path: string | null, bitrateKbps: number | null, durationSec?: number | null }>} files
+ * @returns {{ succeeded: boolean, bitrateMatched: boolean | null, lengthMatched: boolean | null }}
  */
 function evaluateEncodeOutcome(pending, files) {
   const copy = pending.codec === 'copy';
@@ -246,7 +286,10 @@ function evaluateEncodeOutcome(pending, files) {
   if (succeeded && !copy && pending.requestedKbps && actualKbps) {
     bitrateMatched = Math.abs(actualKbps - pending.requestedKbps) <= Math.max(pending.requestedKbps * 0.1, 8);
   }
-  return { succeeded, bitrateMatched };
+  const lengthMatched = succeeded
+    ? lengthMatches(pending.before && pending.before.durationSec, totalDurationSec(files))
+    : null;
+  return { succeeded, bitrateMatched, lengthMatched };
 }
 
 module.exports = {
@@ -254,6 +297,8 @@ module.exports = {
   sourceKbpsOf,
   summarizeAudioFiles,
   totalSizeBytes,
+  totalDurationSec,
+  lengthMatches,
   formatBytes,
   describeSizeChange,
   describeTotalSize,

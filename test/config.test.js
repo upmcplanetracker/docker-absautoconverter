@@ -168,3 +168,23 @@ test('Apprise settings are optional, validated and not printed', () => {
   assert.ok(!describeConfig(config).join('\n').match(/secret|ntfy/));
   assert.throws(() => loadConfig({ ...base, APPRISE_URL: 'ntfy://topic' }), /APPRISE_URL/);
 });
+
+test('ENCODE_HOURS: unset means any hour; ranges are parsed; bad ranges are config errors', () => {
+  assert.equal(loadConfig(base).config.encodeHours, null);
+  const { config } = loadConfig({ ...base, ENCODE_HOURS: '1-7' });
+  assert.equal(config.encodeHours.describe(), '01:00-07:00');
+  assert.throws(() => loadConfig({ ...base, ENCODE_HOURS: '7' }), (error) => error instanceof ConfigError && /ENCODE_HOURS "7" is not a range like "1-7" \(got "7"\)/.test(error.message));
+});
+
+test('EXCLUDE_TAG: comma-separated, trimmed, lower-cased, de-duplicated', () => {
+  assert.deepEqual(loadConfig(base).config.excludeTags, []);
+  assert.deepEqual(loadConfig({ ...base, EXCLUDE_TAG: ' No-Convert, keep ,no-convert,' }).config.excludeTags, ['no-convert', 'keep']);
+});
+
+test('NEW_BOOK_HOLD_MINUTES: default 0 (off), 0-10080', () => {
+  assert.equal(loadConfig(base).config.newBookHoldMinutes, 0);
+  assert.equal(loadConfig({ ...base, NEW_BOOK_HOLD_MINUTES: '30' }).config.newBookHoldMinutes, 30);
+  for (const bad of ['10081', '-1', 'soon']) {
+    assert.throws(() => loadConfig({ ...base, NEW_BOOK_HOLD_MINUTES: bad }), /NEW_BOOK_HOLD_MINUTES must be an integer between 0 and 10080/);
+  }
+});

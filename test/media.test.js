@@ -44,8 +44,8 @@ test('getMetadataDifferences ignores empty ABS fields', () => {
 
 test('evaluateEncodeOutcome: multi-file', () => {
   const pending = { requestedKbps: 64 };
-  assert.deepEqual(media.evaluateEncodeOutcome(pending, [{ path: '/x.m4b', bitrateKbps: 63 }]), { succeeded: true, bitrateMatched: true });
-  assert.deepEqual(media.evaluateEncodeOutcome(pending, [{ path: '/x.m4b', bitrateKbps: 128 }]), { succeeded: true, bitrateMatched: false });
+  assert.deepEqual(media.evaluateEncodeOutcome(pending, [{ path: '/x.m4b', bitrateKbps: 63 }]), { succeeded: true, bitrateMatched: true, lengthMatched: null });
+  assert.deepEqual(media.evaluateEncodeOutcome(pending, [{ path: '/x.m4b', bitrateKbps: 128 }]), { succeeded: true, bitrateMatched: false, lengthMatched: null });
   assert.equal(media.evaluateEncodeOutcome(pending, [{}, {}]).succeeded, false);
 });
 
@@ -63,7 +63,7 @@ test('summarizeAudioFiles', () => {
       { path: '/lib/A/1.mp3', codec: 'mp3', bitrateKbps: 128, channels: 2 },
       { path: '/lib/A/2.mp3', codec: 'mp3', bitrateKbps: 192, channels: 2 },
     ]),
-    { fileCount: 2, path: '/lib/A', codec: 'mp3', bitrate: '192k', sizeBytes: null, channels: 2 },
+    { fileCount: 2, path: '/lib/A', codec: 'mp3', bitrate: '192k', sizeBytes: null, durationSec: null, channels: 2 },
   );
   assert.equal(
     media.summarizeAudioFiles([{ path: '/a/b.m4b', codec: 'aac', bitrateKbps: 64, sizeBytes: 1000, channels: 1 }]).sizeBytes,
@@ -126,7 +126,35 @@ test('singleFileDecision ignores an encoded record when the file is not m4b', ()
 
 test('evaluateEncodeOutcome: CODEC=copy needs one m4b, not a bitrate', () => {
   const pending = { singleFile: true, requestedKbps: 64, codec: 'copy' };
-  assert.deepEqual(media.evaluateEncodeOutcome(pending, [{ path: '/x/a.m4b', bitrateKbps: 128 }]), { succeeded: true, bitrateMatched: null });
+  assert.deepEqual(media.evaluateEncodeOutcome(pending, [{ path: '/x/a.m4b', bitrateKbps: 128 }]), { succeeded: true, bitrateMatched: null, lengthMatched: null });
   assert.equal(media.evaluateEncodeOutcome(pending, [{ path: '/x/a.mp3', bitrateKbps: 128 }]).succeeded, false);
   assert.equal(media.evaluateEncodeOutcome({ ...pending, codec: 'aac' }, [{ path: '/x/a.m4b', bitrateKbps: 128 }]).succeeded, false);
+});
+
+test('totalDurationSec sums lengths and refuses a partial total', () => {
+  assert.equal(media.totalDurationSec([]), null);
+  assert.equal(media.totalDurationSec([{ durationSec: 60 }, { durationSec: 90.5 }]), 150.5);
+  assert.equal(media.totalDurationSec([{ durationSec: 60 }, { durationSec: null }]), null);
+});
+
+test('lengthMatches allows 1% or 30 s, whichever is larger; unknown is null', () => {
+  assert.equal(media.lengthMatches(600, 629), true); // 10 min: 30 s floor
+  assert.equal(media.lengthMatches(600, 570), true);
+  assert.equal(media.lengthMatches(600, 569), false);
+  assert.equal(media.lengthMatches(36000, 35700), true); // 10 h: 1% = 6 min
+  assert.equal(media.lengthMatches(36000, 35500), false);
+  assert.equal(media.lengthMatches(null, 100), null);
+  assert.equal(media.lengthMatches(100, 0), null);
+});
+
+test('evaluateEncodeOutcome reports a result of the wrong length', () => {
+  const pending = { singleFile: false, requestedKbps: 64, before: { durationSec: 36000 } };
+  assert.deepEqual(media.evaluateEncodeOutcome(pending, [{ path: '/x.m4b', bitrateKbps: 64, durationSec: 35990 }]), { succeeded: true, bitrateMatched: true, lengthMatched: true });
+  assert.deepEqual(media.evaluateEncodeOutcome(pending, [{ path: '/x.m4b', bitrateKbps: 64, durationSec: 1800 }]), { succeeded: true, bitrateMatched: true, lengthMatched: false });
+  // A failed encode isn't length-checked
+  assert.equal(media.evaluateEncodeOutcome(pending, [{ path: '/a.mp3' }, { path: '/b.mp3' }]).lengthMatched, null);
+});
+
+test('summarizeAudioFiles includes the total length', () => {
+  assert.equal(media.summarizeAudioFiles([{ path: '/a/1.mp3', durationSec: 100 }, { path: '/a/2.mp3', durationSec: 50 }]).durationSec, 150);
 });
