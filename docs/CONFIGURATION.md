@@ -16,6 +16,15 @@ Only one cycle runs at a time. Encodes run inside ABS, so stopping the container
 
 With `DRY_RUN=true`, a cycle runs at startup (and on schedule) and logs every conversion and metadata embed it would start, ignoring the slot and embed limits. Nothing is converted, embedded, rescanned or pruned, and the state files aren't saved. `SINGLE_FILE_CHECK_BUDGET` still applies, and `BACKFILL_SLOTS` is off. Remove the setting and restart to convert for real.
 
+## Notifications
+
+Needs an [Apprise API](https://github.com/caronc/apprise-api) server the container can reach. Sent: the "All work finished" summary, and each book that reaches `MAX_CONVERSION_FAILURES`. Nothing is sent in a dry run, and a failed send only logs a warning.
+
+- Targets in the request: `APPRISE_URL=http://apprise:8000/notify` plus `APPRISE_URLS` (or `APPRISE_URLS_FILE`, for a secret).
+- Config stored on the server: `APPRISE_URL=http://apprise:8000/notify/<key>`.
+
+Audiobookshelf's own Apprise notifications have no encode events, so these come from this container.
+
 ## Backfill
 
 By default, slots are filled only when a cycle runs: with 5 slots and 9 books to convert, 5 start now and 4 at the next scheduled run. With `BACKFILL_SLOTS=true`, each finished encode immediately starts the next book until none are left. `MAX_PARALLEL_CONVERSIONS` remains the cap.
@@ -58,6 +67,8 @@ The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_
 | `MAX_PARALLEL_CONVERSIONS` | `5` | Max concurrent encodes, including ones already running in ABS |
 | `BACKFILL_SLOTS` | `false` | Refill a slot as soon as an encode finishes, instead of waiting for the next cycle. See [Backfill](#backfill) |
 | `DRY_RUN` | `false` | Only log what would be converted or embedded. See [Dry run](#dry-run) |
+| `APPRISE_URL` | — | Apprise API endpoint; turns notifications on. See [Notifications](#notifications) |
+| `APPRISE_URLS` / `APPRISE_URLS_FILE` | — | Apprise target URL(s), comma-separated, for the stateless `/notify` endpoint |
 | `CRON_SETTING` | `20 * * * *` | Cron schedule |
 | `RUN_ON_START` | `false` | Also run a cycle at startup |
 | `BITRATE` | `128k` | Encode bitrate, or `source` to match each book |

@@ -370,3 +370,8 @@ come from the existing `getItemDetails` data, so no extra requests.
 - Log every conversion and embed that would happen; ignore slot and embed limits.
 - No encode, embed, rescan or prune requests; state files are loaded but not saved.
 - Runs at startup as well as on schedule; backfill is off.
+
+## Apprise notifications
+
+- Opt-in with `APPRISE_URL` (Apprise API); `APPRISE_URLS[_FILE]` for stateless `/notify`.
+- Sends batch summaries and books hitting the failure limit. Never throws, never logs URLs.

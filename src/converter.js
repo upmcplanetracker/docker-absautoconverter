@@ -70,11 +70,12 @@ function progressBar(percent) {
  */
 class Converter {
   /**
-   * @param {{ config: object, client: import('./abs-client').AbsClient, failures: import('./failures').FailureTracker, scanCache?: ScanCache, log: (msg: string) => void, now?: () => Date }} deps
+   * @param {{ config: object, client: import('./abs-client').AbsClient, failures: import('./failures').FailureTracker, scanCache?: ScanCache, log: (msg: string) => void, now?: () => Date, notify?: (body: string, type?: string) => void }} deps
    *   scanCache defaults to an in-memory cache; `now` is injectable for tests
    */
-  constructor({ config, client, failures, scanCache, log, now }) {
+  constructor({ config, client, failures, scanCache, log, now, notify }) {
     this.config = config;
+    this.notify = notify || (() => {});
     this.now = now || (() => new Date());
     this.client = client;
     this.failures = failures;
@@ -371,7 +372,9 @@ class Converter {
     if (b.embedded > 0) parts.push(`${b.embedded} metadata embed(s)`);
     parts.push(`${b.failed} failed`);
     if (b.unknown > 0) parts.push(`${b.unknown} with unknown outcome`);
-    this.log(`All work finished: ${parts.join(', ')}`);
+    const summary = `All work finished: ${parts.join(', ')}`;
+    this.log(summary);
+    this.notify(summary, b.failed + b.unknown > 0 ? 'warning' : 'success');
     this.batch = emptyBatch();
     return true;
   }

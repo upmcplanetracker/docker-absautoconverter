@@ -159,3 +159,12 @@ test('DRY_RUN runs at startup and turns backfill off', () => {
   assert.equal(config.backfillSlots, false);
   assert.match(warnings.join('\n'), /BACKFILL_SLOTS has no effect/);
 });
+
+test('Apprise settings are optional, validated and not printed', () => {
+  const { describeConfig } = require('../src/config');
+  assert.equal(loadConfig(base).config.appriseUrl, null);
+  const { config } = loadConfig({ ...base, APPRISE_URL: 'http://a:8000/notify/secret', APPRISE_URLS: 'ntfy://topic' });
+  assert.equal(config.appriseUrls, 'ntfy://topic');
+  assert.ok(!describeConfig(config).join('\n').match(/secret|ntfy/));
+  assert.throws(() => loadConfig({ ...base, APPRISE_URL: 'ntfy://topic' }), /APPRISE_URL/);
+});

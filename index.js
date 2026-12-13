@@ -7,6 +7,7 @@ const { FailureTracker } = require('./src/failures');
 const { ScanCache, scanFingerprint } = require('./src/scan-cache');
 const { ProgressFeed } = require('./src/progress-feed');
 const { Converter } = require('./src/converter');
+const { createNotifier } = require('./src/notify');
 const { log, formatTimestamp, describeError } = require('./src/log');
 const { saveJsonAtomic, assertWritable, PersistError } = require('./src/persist');
 
@@ -54,11 +55,12 @@ orExit(() => {
   }
 });
 
-const failures = new FailureTracker({ path: config.failurePersistPath, maxFailures: config.maxConversionFailures, log, readOnly: config.dryRun });
+const notify = createNotifier(config, log);
+const failures = new FailureTracker({ path: config.failurePersistPath, maxFailures: config.maxConversionFailures, log, readOnly: config.dryRun, onBlocked: (msg) => notify(msg, 'failure') });
 orExit(() => failures.load());
 const scanCache = new ScanCache({ path: config.scanCachePath, fingerprint: scanFingerprint(config), log, readOnly: config.dryRun });
 orExit(() => scanCache.load());
-const converter = new Converter({ config, client: new AbsClient(config), failures, scanCache, log });
+const converter = new Converter({ config, client: new AbsClient(config), failures, scanCache, log, notify });
 
 // BACKFILL_SLOTS relies on the same feed's task_finished events
 const progressFeed = config.logProgress || config.backfillSlots

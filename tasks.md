@@ -169,3 +169,9 @@
 - [x] `DRY_RUN` config, read-only state, converter path + tests
 - [x] Docs, quadlet, compose
 - [x] Verify: lint, tests, mock-ABS run
+
+## Apprise notifications
+
+- [x] `src/notify.js`, config, converter/failure hooks + tests
+- [x] Docs, quadlet, compose
+- [x] Verify: lint, tests, mock Apprise run

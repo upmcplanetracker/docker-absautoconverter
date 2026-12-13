@@ -71,6 +71,9 @@ Environment=MAX_PARALLEL_CONVERSIONS=3
 # Environment=BACKFILL_SLOTS=true
 # Only log what would be converted or embedded; changes nothing
 # Environment=DRY_RUN=true
+# Apprise API notifications (finished batches, books that keep failing)
+# Environment=APPRISE_URL=http://apprise:8000/notify
+# Environment=APPRISE_URLS=ntfy://your-topic
 Environment=BITRATE=128k
 # Environment=BITRATE_CAP=64k
 # Environment=CODEC=aac
