@@ -375,3 +375,8 @@ come from the existing `getItemDetails` data, so no extra requests.
 
 - Opt-in with `APPRISE_URL` (Apprise API); `APPRISE_URLS[_FILE]` for stateless `/notify`.
 - Sends batch summaries and books hitting the failure limit. Never throws, never logs URLs.
+
+## Skip visibility
+
+- Scheduled cycles log how many books were skipped as unchanged; `LOG_SKIPS` lists the titles.
+- "No audiobooks to convert" is only said when nothing is running.

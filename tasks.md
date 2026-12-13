@@ -175,3 +175,9 @@
 - [x] `src/notify.js`, config, converter/failure hooks + tests
 - [x] Docs, quadlet, compose
 - [x] Verify: lint, tests, mock Apprise run
+
+## Skip visibility
+
+- [x] Count/list cached skips, reword idle message, `LOG_SKIPS` + tests
+- [x] Docs, quadlet, compose
+- [x] Verify: lint, tests
