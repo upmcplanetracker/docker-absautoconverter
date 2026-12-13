@@ -88,6 +88,24 @@ function syncDir(dir) {
 }
 
 /**
+ * Write a whole buffer. A single write(2) may write fewer bytes than asked
+ * (a nearly full disk); renaming such a file into place would replace good
+ * state with truncated JSON, so keep writing until done and treat a write
+ * that makes no progress as an error.
+ * @param {number} fd
+ * @param {Buffer} buffer
+ * @throws {Error} when the data can't be written in full
+ */
+function writeAll(fd, buffer) {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const written = fs.writeSync(fd, buffer, offset, buffer.length - offset);
+    if (!(written > 0)) throw new Error(`short write (${offset} of ${buffer.length} bytes)`);
+    offset += written;
+  }
+}
+
+/**
  * Write a JSON object atomically. Errors are logged, never thrown: losing a
  * state write must not abort a conversion cycle.
  * @param {string | null} path file to write; null disables persistence
@@ -104,7 +122,7 @@ function saveJsonAtomic(path, data, log, label, { durable = true } = {}) {
   let fd;
   try {
     fd = fs.openSync(tmp, 'w');
-    fs.writeSync(fd, JSON.stringify(data, null, 2));
+    writeAll(fd, Buffer.from(JSON.stringify(data, null, 2), 'utf8'));
     if (durable) fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;
@@ -122,8 +140,8 @@ function saveJsonAtomic(path, data, log, label, { durable = true } = {}) {
 
 /**
  * Prove a state path can be written before relying on it: creates and
- * removes a probe file next to it, and checks an existing file is readable
- * and writable. Catches a /data that isn't mounted on a read-only root, a
+ * removes a probe file next to it, and checks an existing path is a file
+ * that is readable and writable. Catches a /data that isn't mounted on a read-only root, a
  * wrong owner, or an SELinux denial at startup instead of on every save.
  * @param {string} path
  * @param {string} label name of the setting, for the error
@@ -134,7 +152,11 @@ function assertWritable(path, label) {
   try {
     fs.writeFileSync(probe, '');
     fs.unlinkSync(probe);
-    if (fs.existsSync(path)) fs.accessSync(path, fs.constants.R_OK | fs.constants.W_OK);
+    if (fs.existsSync(path)) {
+      // A directory passes the access check, but every later write to it fails
+      if (fs.statSync(path).isDirectory()) throw new Error('it is a directory, not a file');
+      fs.accessSync(path, fs.constants.R_OK | fs.constants.W_OK);
+    }
   } catch (error) {
     throw new PersistError(`${label} ${path} is not writable (${error.message}); mount a writable directory there (owned by uid 1000) or unset ${label}`);
   }

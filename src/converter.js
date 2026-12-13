@@ -96,6 +96,8 @@ class Converter {
     this.cycleRunning = false;
     /** Books that failed since the last scheduled cycle; backfill leaves them alone */
     this.recentFailures = new Set();
+    /** Blocked single-file books → updatedAt when their skip was logged */
+    this.blockedLogged = new Map();
     this.restorePending();
   }
 
@@ -323,7 +325,8 @@ class Converter {
    * For an encode or metadata embed this converter started, check the outcome
    * now, so the completion line and conversion log entry appear when the book
    * is done instead of on the next cron cycle (and can't be lost to a restart
-   * in between). Unknown items are ignored.
+   * in between). Unknown items, and tasks of another kind for a known item,
+   * are ignored.
    * @param {string} itemId
    * @param {{ isFailed?: boolean, error?: string | null }} [task] the task as ABS sent it
    * @param {{ deferSummary?: boolean }} [options] `deferSummary`: a backfill
@@ -335,6 +338,18 @@ class Converter {
     const pending = this.pending.get(itemId);
     // A dry run only observes; checking an outcome would rescan the item
     if (this.config.dryRun || !pending || pending.resolving) return false;
+    if (typeof task.action === 'string') {
+      // Another task naming the item (an embed started in the ABS UI, say)
+      // says nothing about the work pending here: judging now would call a
+      // running encode failed
+      if (!task.action.includes(pending.embed ? 'embed-metadata' : 'encode-m4b')) return false;
+      // ABS ran it, so a start whose request got no answer did happen and
+      // its failure counts like any other
+      if (pending.uncertain) {
+        pending.uncertain = false;
+        this.trackPending(itemId, pending);
+      }
+    }
     if (task.isFailed) {
       const what = pending.embed ? 'metadata embed' : 'encode';
       this.logFor(pending.libraryId)(`Audiobookshelf reported the ${what} of "${pending.title}" as failed${task.error ? `: ${task.error}` : ''}`);
@@ -737,7 +752,9 @@ class Converter {
       return true;
     }
     entry.uncertain = false;
-    this.trackPending(item.id, entry);
+    // task_finished can resolve the work before this answer arrives (a slow
+    // proxy, a short embed); re-tracking it then would judge and log it twice
+    if (this.pending.get(item.id) === entry) this.trackPending(item.id, entry);
     return true;
   }
 
@@ -771,14 +788,19 @@ class Converter {
 
   /**
    * Every item ID in a library, or null if the listing could not be
-   * completed (an error or the page backstop): a partial list must never
-   * make books look deleted.
+   * completed (an error, the page backstop, or the library changing while
+   * it was paged): a partial list must never make books look deleted.
+   *
+   * Pages are offsets, so a book deleted mid-listing shifts a live book onto
+   * a page already read. When ABS reports a total, every page must report
+   * the same one and the IDs must cover it.
    * @param {string} libraryId
    * @param {(msg: string) => void} log
    * @returns {Promise<string[] | null>}
    */
   async listAllItemIds(libraryId, log) {
-    const ids = [];
+    const ids = new Set();
+    let total;
     for (let page = 0; page < MAX_PAGES; page++) {
       let result;
       try {
@@ -787,8 +809,20 @@ class Converter {
         log(`Warning: could not list the library to prune deleted books (${describeError(error)}), trying next cycle`);
         return null;
       }
-      ids.push(...result.ids);
-      if (!result.hasMore) return ids;
+      const pageTotal = typeof result.total === 'number' ? result.total : null;
+      if (page === 0) total = pageTotal;
+      else if (pageTotal !== total) {
+        log('Library changed while listing it to prune deleted books, trying next cycle');
+        return null;
+      }
+      for (const id of result.ids) ids.add(id);
+      if (!result.hasMore) {
+        if (total != null && ids.size < total) {
+          log(`Listed ${ids.size} of ${total} books while pruning deleted books, trying next cycle`);
+          return null;
+        }
+        return [...ids];
+      }
     }
     log(`Warning: stopped after ${MAX_PAGES} pages while pruning deleted books; is Audiobookshelf ignoring the page parameter?`);
     return null;
@@ -919,10 +953,16 @@ class Converter {
           if (this.isBusy(item.id, tasks)) continue;
           if (backfill && this.recentFailures.has(item.id)) continue;
           if (this.failures.isBlocked(item.id, item.metadataKey, item.title)) {
-            log(`Single-file skip: ${item.title} — too many failed attempts`);
-            this.scanCache.set(SINGLE_FILE, item.id, item.updatedAt);
+            // Not cached: clearing the failure entry (or raising the limit)
+            // must make the book eligible again, as for multi-file books.
+            // The check is in memory and costs no budget; log once per version
+            if (this.blockedLogged.get(item.id) !== item.updatedAt) {
+              log(`Single-file skip: ${item.title} — too many failed attempts`);
+              this.blockedLogged.set(item.id, item.updatedAt);
+            }
             continue;
           }
+          this.blockedLogged.delete(item.id);
 
           budget--;
           checked++;

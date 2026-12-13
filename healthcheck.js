@@ -15,7 +15,9 @@
 const fs = require('fs');
 
 const STALE_MS = 90 * 1000;
-const file = process.env.HEALTH_FILE || '/tmp/abs-autoconverter-health.json';
+// Same parsing as src/config.js (trimmed, blank = default), or the check
+// reads a file the app never writes and the container is killed in a loop
+const file = (process.env.HEALTH_FILE || '').trim() || '/tmp/abs-autoconverter-health.json';
 
 function fail(reason) {
   console.error(`unhealthy: ${reason}`);

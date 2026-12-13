@@ -57,6 +57,7 @@ services:
       # DRY_RUN: "true"                          # only log what would be done
       # APPRISE_URL: "http://apprise:8000/notify"  # turns notifications on
       # APPRISE_URLS: "ntfy://your-topic"          # targets for /notify
+      # APPRISE_URLS_FILE: "/run/secrets/apprise_urls"  # or the targets from a secret file
       BITRATE: "128k"                            # or "source"
       # BITRATE_CAP: "64k"
       # CODEC: "aac"                             # "copy" = stream copy, no re-encode

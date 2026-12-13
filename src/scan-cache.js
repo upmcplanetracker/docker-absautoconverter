@@ -35,6 +35,13 @@ const SETTINGS_INDEPENDENT = [ENCODED, PENDING_ENCODES, PENDING_EMBEDS];
 const OBJECT_VALUED = [PENDING_ENCODES, PENDING_EMBEDS];
 
 const FILE_VERSION = 1;
+/**
+ * Bumped when what the converter caches as "needs nothing" changes, so caches
+ * written by an older release are re-checked once (through the fingerprint,
+ * which keeps `encoded` and pending work). 2: books at the failure limit are
+ * no longer cached.
+ */
+const CACHE_RULES = 2;
 
 /**
  * Fingerprint of the settings that decide whether a book "needs nothing".
@@ -45,6 +52,7 @@ const FILE_VERSION = 1;
  */
 function scanFingerprint(config) {
   const relevant = {
+    cacheRules: CACHE_RULES,
     bitrateSource: config.bitrateSource,
     bitrateKbps: config.bitrateKbps,
     bitrateCapKbps: config.bitrateCapKbps,
@@ -108,7 +116,7 @@ class ScanCache {
     }
     let namespaces = NAMESPACES;
     if (data.fingerprint !== this.fingerprint) {
-      this.log('Conversion settings changed since the scan cache was written, all books will be re-checked');
+      this.log('Conversion settings or cache rules changed since the scan cache was written, all books will be re-checked');
       this.dirty = true;
       namespaces = SETTINGS_INDEPENDENT;
     }

@@ -223,7 +223,7 @@ test('changed conversion settings discard the persisted cache', async () => {
   const second = setup({ single: [item('s')], details: { s: doneM4b() } }, { convertSingleFiles: true }, { path: file, fingerprint: 'new' });
   await second.converter.runCycle();
   const text = second.logs.join('\n');
-  assert.match(text, /settings changed/);
+  assert.match(text, /settings or cache rules changed/);
   assert.match(text, /checked 1 book\(s\)/);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).fingerprint, 'new');
 });
@@ -1112,4 +1112,79 @@ test('cached skips are counted, listed with LOG_SKIPS, and running encodes are n
   assert.ok(logs.some((l) => l.startsWith('1 book(s) unchanged')));
   assert.ok(logs.includes('No new conversions to start (1 already running)'));
   assert.ok(!logs.includes('No audiobooks to convert'));
+});
+
+// ------------------------------------------------ boundary audit follow-up
+
+test('an embed resolved by task_finished before its POST answers is not tracked again', async () => {
+  const { converter, client, logs } = setup({ single: [item('e')], details: { e: untaggedM4b() } }, { embedMetadata: true });
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  client.embedMetadata = async (id) => { await gate; client.calls.embed.push(id); };
+  const cycle = converter.runCycle();
+  await new Promise((resolve) => setImmediate(resolve));
+  client.getItemDetails = async () => untaggedM4b('New');
+  await converter.handleTaskFinished('e', { action: 'embed-metadata' });
+  release();
+  await cycle;
+  assert.equal(converter.pending.has('e'), false);
+  await converter.runCycle();
+  assert.equal(logs.filter((l) => /Metadata embedded: Book e/.test(l)).length, 1);
+});
+
+test('task_finished proves an unanswered start happened, so its failure counts', async () => {
+  const { converter, client, failures } = setup({ multi: [item('a')], details: { a: mp3s(2) } });
+  client.encodeErrors.set('a', netError('ECONNABORTED'));
+  await converter.runCycle();
+  assert.equal(converter.pending.get('a').uncertain, true);
+  await converter.handleTaskFinished('a', { action: 'encode-m4b', isFailed: true });
+  assert.equal(failures.entries.get('a').count, 1);
+});
+
+test('task_finished for another kind of task leaves a pending encode alone', async () => {
+  const { converter, client, failures } = setup({ multi: [item('a')], details: { a: mp3s(2) } });
+  await converter.runCycle();
+  assert.equal(await converter.handleTaskFinished('a', { action: 'embed-metadata', isFinished: true }), false);
+  assert.ok(converter.pending.has('a'));
+  assert.equal(failures.entries.has('a'), false);
+  assert.deepEqual(client.calls.scan, []);
+});
+
+test('a blocked single-file book is retried once its failure entry is cleared', async () => {
+  const mp3 = { updatedAt: 1, metadata: {}, files: [{ path: '/x/s.mp3', codec: 'mp3', bitrateKbps: 128, metaTags: {} }] };
+  const { converter, client, failures, logs } = setup({ single: [item('s')], details: { s: mp3 } }, { convertNonM4b: true, logSkips: true });
+  failures.record('s', 'Book s', 'k-s');
+  failures.record('s', 'Book s', 'k-s');
+  await converter.runCycle();
+  await converter.runCycle();
+  assert.equal(client.calls.encode.length, 0);
+  assert.equal(converter.scanCache.get(SINGLE_FILE, 's'), undefined);
+  assert.equal(logs.filter((l) => /Book s — too many failed attempts/.test(l)).length, 1);
+  // Blocked is not "unchanged since it needed nothing" (LOG_SKIPS count/list)
+  assert.ok(!logs.some((l) => /unchanged/.test(l)));
+  failures.clear('s'); // e.g. its entry was deleted from failures.json
+  await converter.runCycle();
+  assert.deepEqual(client.calls.encode.map((c) => c.id), ['s']);
+});
+
+test('prune is skipped when the library changes while it is being listed', async () => {
+  const { converter, client, logs } = setup({}, { pruneDeleted: true });
+  converter.scanCache.set(ENCODED, 'live', 64);
+  // 'live' was first on page 1; a book on page 0 was deleted in between, so it moved to page 0 after that page was read
+  const page0 = Array.from({ length: PAGE_SIZE }, (_, i) => `x${i}`);
+  client.listItemIds = async (libraryId, page) => (page === 0 ? { ids: page0, hasMore: true, total: PAGE_SIZE + 1 } : { ids: [], hasMore: false, total: PAGE_SIZE });
+  await converter.runCycle();
+  assert.equal(converter.scanCache.get(ENCODED, 'live'), 64);
+  assert.match(logs.join('\n'), /Library changed while listing it/);
+
+  // Same total throughout, but fewer IDs than it claims (a book shifted onto a read page and another added)
+  client.listItemIds = async (libraryId, page) => (page === 0 ? { ids: page0, hasMore: true, total: PAGE_SIZE + 1 } : { ids: ['x0'], hasMore: false, total: PAGE_SIZE + 1 });
+  await converter.runCycle();
+  assert.equal(converter.scanCache.get(ENCODED, 'live'), 64);
+  assert.match(logs.join('\n'), /Listed 100 of 101 books/);
+
+  // A consistent listing still prunes
+  client.listItemIds = async () => ({ ids: ['x0'], hasMore: false, total: 1 });
+  await converter.runCycle();
+  assert.equal(converter.scanCache.get(ENCODED, 'live'), undefined);
 });

@@ -51,7 +51,7 @@ The two examples are the same container, setting for setting: read-only root wit
 | `scan-cache.json` (`SCAN_CACHE_PATH`) | Books found to need nothing, books this converter encoded, encodes/embeds in flight | Every book is rechecked, in-flight work isn't judged, and a book ABS reports at a stale bitrate can be re-encoded |
 | `conversions.log` (`CONVERSION_LOG_PATH`) | JSON line per completed encode/embed | History only |
 
-The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_FILE` can't be written, or if a state file exists but can't be read, instead of running without its saved state. Both examples restart it, so the error repeats in the log every 30 s or so until it's fixed.
+The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_FILE` can't be written or is a directory, or if a state file exists but can't be read, instead of running without its saved state. Both examples restart it, so the error repeats in the log every 30 s or so until it's fixed.
 
 **API token:** it must belong to an ABS **admin** user. Prefer `TOKEN_FILE` with a secret over `TOKEN`, and point `DOMAIN` at ABS's internal address (e.g. `http://audiobookshelf:80` on a shared network) rather than a public hostname.
 
@@ -73,32 +73,32 @@ The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_
 | `RUN_ON_START` | `false` | Also run a cycle at startup |
 | `BITRATE` | `128k` | Encode bitrate, or `source` to match each book |
 | `BITRATE_CAP` | — | Lower of source bitrate and this cap; never upscales. Overrides `BITRATE` |
-| `CODEC` | ABS default (`aac`) | `copy` merges/remuxes without re-encoding |
+| `CODEC` | ABS default (`aac`) | `copy` merges/remuxes without re-encoding (and turns `CONVERT_SINGLE_FILES` off, since a copy keeps the bitrate) |
 | `MAX_CONVERSION_FAILURES` | `3` | Failed attempts before a book is skipped |
 | `FAILURE_PERSIST_PATH` | — | Keep failure counts across restarts, e.g. `/data/failures.json` |
 | `SCAN_CACHE_PATH` | — | Remember checked books, encoded books and in-flight encodes/embeds across restarts, e.g. `/data/scan-cache.json`. Strongly recommended |
 | `CONVERSION_LOG_PATH` | — | JSON-lines log of completed work, e.g. `/data/conversions.log` |
-| `CONVERT_SINGLE_FILES` | `false` | Re-encode single-file books more than 10% above the target bitrate |
+| `CONVERT_SINGLE_FILES` | `false` | Re-encode single-file books more than 10% above the target bitrate. Turned off with a warning under `CODEC=copy`, or `BITRATE=source` without `BITRATE_CAP` (no target to compare with) |
 | `CONVERT_NON_M4B` | `false` | Convert single-file books that aren't `.m4b` |
 | `EMBED_METADATA` | `false` | Embed ABS metadata into single-file books whose tags differ |
 | `DO_NOT_MERGE_M4B` | `false` | Skip multi-file books that contain an `.m4b` part |
-| `LOG_SKIPS` | `false` | Each scheduled cycle, also list the titles not rechecked because they are unchanged. The count is always logged, and a book's skip reason is logged when it is first checked |
+| `LOG_SKIPS` | `false` | Each scheduled cycle, also list the titles not rechecked because they are unchanged. The count is always logged; it covers the books the cycle reached, so it is lower when the slots or `SINGLE_FILE_CHECK_BUDGET` run out first. A book's skip reason is logged when it is first checked; books at the failure limit are not counted (see [Failures](#failures)) |
 | `LOG_PROGRESS` | `true` | Log live progress and completions via ABS's Socket.IO feed |
-| `PRUNE_DELETED` | `true` | At the end of every cycle, forget cache and failure entries for books no longer in ABS (a few list requests; reported in the cycle summary). Books ABS only marks as missing are still listed, so they are kept |
+| `PRUNE_DELETED` | `true` | At the end of every cycle, forget cache and failure entries for books no longer in ABS (a few list requests; reported in the cycle summary). Books ABS only marks as missing are still listed, so they are kept. Skipped for that cycle when a listing fails, comes back empty, or the library changes while it is listed. Removing a library from `LIBRARY_ID` also forgets its books |
 | `HTTP_TIMEOUT_MS` | `30000` | Timeout for each ABS API request (max `2147483647`) |
 | `SINGLE_FILE_CHECK_BUDGET` | `500` | Max single-file books inspected per cycle |
 | `MAX_PENDING_EMBEDS` | `10` | Max metadata embeds queued in ABS at once |
 | `HEALTH_MAX_CYCLE_MINUTES` | `180` | Health check fails if a cycle runs longer than this |
-| `HEALTH_FILE` | `/tmp/abs-autoconverter-health.json` | Heartbeat file; must be writable (tmpfs), checked at startup |
+| `HEALTH_FILE` | `/tmp/abs-autoconverter-health.json` | Heartbeat file read by the health check; must be writable (tmpfs), checked at startup |
 | `TZ` | `UTC` | Time zone for logs and the cron schedule |
 
 Every boolean setting accepts `true/1/yes/on` and `false/0/no/off`, in any case (`True`, `YES`, `Off` all work); the examples just use `true`/`false`. Quote them in YAML (`"yes"`), as the Compose example does. Invalid config (including two `*_PATH`/`HEALTH_FILE` settings naming the same file) is reported at startup and the container exits. An unknown `TZ` is a warning: Node falls back to UTC.
 
 ## Failures
 
-A book is skipped after `MAX_CONVERSION_FAILURES` failed attempts (no single `.m4b` afterwards, or a 4xx from ABS). Network errors, 5xx responses and ABS's "already processing" answer don't count. **To retry a skipped book, fix its metadata in ABS**: the count resets automatically. You can also delete its entry from `failures.json`.
+A book is skipped after `MAX_CONVERSION_FAILURES` failed attempts (no single `.m4b` afterwards, or a 4xx from ABS). Network errors, 5xx responses and ABS's "already processing" answer don't count. **To retry a skipped book, fix its metadata in ABS**: the count resets automatically. Or stop the container, delete the book's entry from `failures.json` (or raise `MAX_CONVERSION_FAILURES`) and start it again; a running container rewrites the file from memory, so editing it live has no effect.
 
-With `SCAN_CACHE_PATH` set, every encode and embed is saved before it is requested, so a restart or crash at any point still checks its outcome instead of starting it again. A start request that gets no answer (timeout, 502-504) is checked the same way; if nothing changed, the book is retried without counting a failure. While ABS is unreachable, outcome checks wait rather than give up.
+With `SCAN_CACHE_PATH` set, every encode and embed is saved before it is requested, so a restart or crash at any point still checks its outcome instead of starting it again. A start request that gets no answer (timeout, 502-504) is checked the same way; if nothing changed, the book is retried without counting a failure, unless ABS's live feed reported the task, which proves it ran. A live-feed event is matched to the kind of work pending (encode or embed), so another task on the same book can't end an encode early. While ABS is unreachable, outcome checks wait rather than give up.
 
 ## Example log
 
@@ -113,7 +113,7 @@ Multi-file books show the combined size of all parts on the start line, e.g. `St
 
 ## Housekeeping
 
-`CONVERSION_LOG_PATH` grows forever (~1 KB per entry); truncate or delete it any time, or rotate it with `logrotate` and `copytruncate`. Container logs: Compose rotates them (`max-size`/`max-file`), Podman's journal rotates itself. Deleting `scan-cache.json` makes every book get rechecked and forgets in-flight work. `*.corrupt-<timestamp>` (unparseable) and `*.unsupported-<timestamp>` (scan cache from another release, e.g. after a downgrade) files are state files moved aside at startup and can be deleted.
+`CONVERSION_LOG_PATH` grows forever (~1 KB per entry); truncate or delete it any time, or rotate it with `logrotate` and `copytruncate`. Container logs: Compose rotates them (`max-size`/`max-file`), Podman's journal rotates itself. Deleting `scan-cache.json` makes every book get rechecked and forgets in-flight work. A release that changes what the cache records rechecks every book once after the upgrade (the log says so); records of encoded books and in-flight work are kept. `*.corrupt-<timestamp>` (unparseable) and `*.unsupported-<timestamp>` (scan cache from another release, e.g. after a downgrade) files are state files moved aside at startup and can be deleted, as can a `*.tmp` left by a save that failed (e.g. a full disk; the previous file is kept intact).
 
 ## Development
 

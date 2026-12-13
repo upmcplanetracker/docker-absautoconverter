@@ -53,7 +53,7 @@ test('a different fingerprint discards the file', () => {
   const reloaded = make(file, 'new', logs);
   reloaded.load();
   assert.equal(reloaded.get(SINGLE_FILE, 'a'), undefined);
-  assert.match(logs.join('\n'), /settings changed/);
+  assert.match(logs.join('\n'), /settings or cache rules changed/);
   reloaded.flush(); // rewritten under the new fingerprint even though empty
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).fingerprint, 'new');
 });

@@ -62,3 +62,32 @@ test('assertWritable passes for a writable path and names the setting otherwise'
   assert.deepEqual(fs.readdirSync(path.dirname(file)), []);
   assert.throws(() => assertWritable('/nonexistent-dir/x/state.json', 'SCAN_CACHE_PATH'), (error) => error instanceof PersistError && /SCAN_CACHE_PATH \/nonexistent-dir\/x\/state\.json is not writable/.test(error.message));
 });
+
+test('a short write is completed, so a nearly full disk never commits truncated JSON', (t) => {
+  const file = tmpFile();
+  const write = fs.writeSync;
+  // write(2) on a nearly full disk: at most 7 bytes per call
+  t.mock.method(fs, 'writeSync', (fd, data, offset, length) => (typeof data === 'string'
+    ? write(fd, data.slice(0, 7))
+    : write(fd, data, offset, Math.min(length, 7))));
+  assert.equal(saveJsonAtomic(file, { data: 'x'.repeat(50) }, () => {}, 'state'), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { data: 'x'.repeat(50) });
+});
+
+test('a write that makes no progress fails the save and keeps the previous file', (t) => {
+  const file = tmpFile();
+  saveJsonAtomic(file, { keep: 1 }, () => {}, 'state');
+  const write = fs.writeSync;
+  let calls = 0;
+  t.mock.method(fs, 'writeSync', (fd, buffer, offset, length) => (calls++ === 0 ? write(fd, buffer, offset, Math.min(length, 3)) : 0));
+  const logs = [];
+  assert.equal(saveJsonAtomic(file, { replace: 2 }, (m) => logs.push(m), 'state'), false);
+  assert.match(logs[0], /short write \(3 of \d+ bytes\)/);
+  t.mock.restoreAll();
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { keep: 1 });
+});
+
+test('assertWritable refuses a path that is a directory', () => {
+  const dir = path.dirname(tmpFile());
+  assert.throws(() => assertWritable(dir, 'CONVERSION_LOG_PATH'), (error) => error instanceof PersistError && /it is a directory/.test(error.message));
+});
