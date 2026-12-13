@@ -14,10 +14,14 @@ const { loadJson, saveJsonAtomic } = require('./persist');
  */
 class FailureTracker {
   /**
-   * @param {{ path: string | null, maxFailures: number, log: (msg: string) => void }} options
+   * @param {{ path: string | null, maxFailures: number, log: (msg: string) => void, readOnly?: boolean, onBlocked?: (msg: string) => void }} options
+   *   `onBlocked` is told when a book reaches the failure limit
+   *   `readOnly`: load the file but never write it (DRY_RUN)
    */
-  constructor({ path, maxFailures, log }) {
+  constructor({ path, maxFailures, log, readOnly = false, onBlocked = () => {} }) {
+    this.onBlocked = onBlocked;
     this.path = path;
+    this.readOnly = readOnly;
     this.maxFailures = maxFailures;
     this.log = log;
     /** @type {Map<string, { title: string | null, count: number, metadataKey: string | null }>} */
@@ -44,7 +48,7 @@ class FailureTracker {
 
   /** Persist atomically so a kill mid-write can't leave a truncated file. */
   save() {
-    if (!this.path) return;
+    if (!this.path || this.readOnly) return;
     this.dirty = !saveJsonAtomic(this.path, Object.fromEntries(this.entries), this.log, 'failure counts');
   }
 
@@ -91,7 +95,9 @@ class FailureTracker {
     const count = (previous ? previous.count : 0) + 1;
     this.entries.set(itemId, { title, count, metadataKey: metadataKey || (previous && previous.metadataKey) || null });
     if (count >= this.maxFailures) {
-      this.log(`WARNING: ${kind} failed for "${title}" (${count}/${this.maxFailures}) — item will be skipped until its metadata is edited in Audiobookshelf`);
+      const message = `${kind} failed for "${title}" (${count}/${this.maxFailures}) — item will be skipped until its metadata is edited in Audiobookshelf`;
+      this.log(`WARNING: ${message}`);
+      this.onBlocked(message);
     } else {
       this.log(`${kind} failed for "${title}" (${count}/${this.maxFailures})`);
     }

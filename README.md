@@ -16,7 +16,7 @@ Image: `ghcr.io/upmcplanetracker/docker-absautoconverter` (`linux/amd64`, `linux
 
 Both run the same hardened, non-root container. Mount a writable `/data` for the state files; the container won't start without one if a `*_PATH` is set.
 
-Set at least `DOMAIN` (your ABS URL), `LIBRARY_ID`, and an ABS **admin** API token in `TOKEN_FILE` (or `TOKEN`). By default it runs hourly at minute 20.
+Set at least `DOMAIN` (your ABS URL), `LIBRARY_ID`, and an ABS **admin** API token in `TOKEN_FILE` (or `TOKEN`). By default it runs hourly at minute 20; set `BACKFILL_SLOTS=true` to keep the conversion slots full until the queue is empty.
 
 ## Documentation
 

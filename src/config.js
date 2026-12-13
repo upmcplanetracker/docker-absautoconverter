@@ -79,6 +79,22 @@ function loadConfig(env, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) 
     }
   }
 
+  // Apprise: APPRISE_URL turns it on; URLs often hold secrets, so allow a file
+  const appriseUrl = raw('APPRISE_URL') || null;
+  if (appriseUrl && !/^https?:\/\/[^\s/]+/i.test(appriseUrl)) errors.push('APPRISE_URL must be an http(s) URL');
+  let appriseUrls = raw('APPRISE_URLS') || null;
+  const appriseUrlsFile = raw('APPRISE_URLS_FILE');
+  if (appriseUrls && appriseUrlsFile) errors.push('Set only one of APPRISE_URLS or APPRISE_URLS_FILE');
+  if (!appriseUrls && appriseUrlsFile) {
+    try {
+      appriseUrls = readFile(appriseUrlsFile).trim() || null;
+      if (!appriseUrls) errors.push(`APPRISE_URLS_FILE ${appriseUrlsFile} is empty`);
+    } catch (error) {
+      errors.push(`APPRISE_URLS_FILE ${appriseUrlsFile} could not be read: ${error.message}`);
+    }
+  }
+  if (appriseUrls && !appriseUrl) warnings.push('APPRISE_URLS has no effect without APPRISE_URL');
+
   // LIBRARY_ID
   const libraryIds = raw('LIBRARY_ID').split(',').map((s) => s.trim()).filter(Boolean);
   if (libraryIds.length === 0) errors.push('LIBRARY_ID is required');
@@ -121,13 +137,25 @@ function loadConfig(env, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) 
     warnings.push('CONVERT_SINGLE_FILES has no effect with BITRATE=source and no BITRATE_CAP, disabling');
   }
 
+  const dryRun = bool('DRY_RUN');
+  let backfillSlots = bool('BACKFILL_SLOTS');
+  if (dryRun && backfillSlots) {
+    backfillSlots = false;
+    warnings.push('BACKFILL_SLOTS has no effect with DRY_RUN=true, disabling');
+  }
+
   const config = {
     domain,
     libraryIds,
     token,
+    appriseUrl,
+    appriseUrls,
     cronSetting,
-    runOnStart: bool('RUN_ON_START'),
+    dryRun,
+    // A dry run is for looking now, not at the next cron time
+    runOnStart: bool('RUN_ON_START') || dryRun,
     maxParallelConversions: int('MAX_PARALLEL_CONVERSIONS', 5, 1),
+    backfillSlots,
     bitrateSource,
     bitrateKbps,
     bitrateCapKbps,
@@ -201,6 +229,9 @@ function describeConfig(config) {
     `TZ: ${process.env.TZ || 'UTC (container default)'}`,
     `CRON_SETTING: ${config.cronSetting}${config.runOnStart ? ' (plus one run at startup)' : ''}`,
     `MAX_PARALLEL_CONVERSIONS: ${config.maxParallelConversions} (encodes only; metadata embeds don't use these slots)`,
+    ...(config.dryRun ? ['DRY_RUN: enabled (nothing is converted, embedded or saved)'] : []),
+    `APPRISE_URL: ${config.appriseUrl ? 'set (notifications on)' : 'not set'}`,
+    `BACKFILL_SLOTS: ${onOff(config.backfillSlots)}${config.backfillSlots ? ' (refill a slot as soon as an encode finishes)' : ''}`,
     `MAX_PENDING_EMBEDS: ${config.maxPendingEmbeds} (Audiobookshelf runs embeds one at a time)`,
     `BITRATE: ${bitrate}${config.bitrateCapKbps ? `, BITRATE_CAP: ${config.bitrateCapKbps}k (lower of source and cap)` : ''}`,
     `CODEC: ${config.codec || 'Audiobookshelf default (aac)'}`,

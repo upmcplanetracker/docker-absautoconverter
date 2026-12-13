@@ -154,3 +154,24 @@
 - [x] CONFIGURATION.md example log
 - [x] lint + full test run
 - [x] Branch, push, open PR
+
+## Slot backfill
+
+- [x] `BACKFILL_SLOTS` in `src/config.js` + tests
+- [x] Backfill cycle in `src/converter.js` + tests
+- [x] Wire into `index.js`
+- [x] README, docs, quadlet, compose
+- [x] Verify: `npm run lint`, `npm test`, mock-ABS smoke test
+- [x] Branch, push, open PR
+
+## Dry run
+
+- [x] `DRY_RUN` config, read-only state, converter path + tests
+- [x] Docs, quadlet, compose
+- [x] Verify: lint, tests, mock-ABS run
+
+## Apprise notifications
+
+- [x] `src/notify.js`, config, converter/failure hooks + tests
+- [x] Docs, quadlet, compose
+- [x] Verify: lint, tests, mock Apprise run

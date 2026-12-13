@@ -144,3 +144,27 @@ test('every boolean setting accepts true/1/yes/on and false/0/no/off in any case
 test('PRUNE_DELETED defaults to on', () => {
   assert.equal(loadConfig(base).config.pruneDeleted, true);
 });
+
+test('BACKFILL_SLOTS defaults to off and can be enabled', () => {
+  assert.equal(loadConfig(base).config.backfillSlots, false);
+  assert.equal(loadConfig({ ...base, BACKFILL_SLOTS: 'true' }).config.backfillSlots, true);
+  assert.throws(() => loadConfig({ ...base, BACKFILL_SLOTS: 'sometimes' }), /BACKFILL_SLOTS/);
+});
+
+test('DRY_RUN runs at startup and turns backfill off', () => {
+  assert.equal(loadConfig(base).config.dryRun, false);
+  const { config, warnings } = loadConfig({ ...base, DRY_RUN: 'true', BACKFILL_SLOTS: 'true' });
+  assert.equal(config.dryRun, true);
+  assert.equal(config.runOnStart, true);
+  assert.equal(config.backfillSlots, false);
+  assert.match(warnings.join('\n'), /BACKFILL_SLOTS has no effect/);
+});
+
+test('Apprise settings are optional, validated and not printed', () => {
+  const { describeConfig } = require('../src/config');
+  assert.equal(loadConfig(base).config.appriseUrl, null);
+  const { config } = loadConfig({ ...base, APPRISE_URL: 'http://a:8000/notify/secret', APPRISE_URLS: 'ntfy://topic' });
+  assert.equal(config.appriseUrls, 'ntfy://topic');
+  assert.ok(!describeConfig(config).join('\n').match(/secret|ntfy/));
+  assert.throws(() => loadConfig({ ...base, APPRISE_URL: 'ntfy://topic' }), /APPRISE_URL/);
+});

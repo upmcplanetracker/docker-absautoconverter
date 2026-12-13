@@ -79,10 +79,12 @@ function scanFingerprint(config) {
  */
 class ScanCache {
   /**
-   * @param {{ path: string | null, fingerprint: string, log: (msg: string) => void }} options
+   * @param {{ path: string | null, fingerprint: string, log: (msg: string) => void, readOnly?: boolean }} options
+   *   `readOnly`: load the file but never write it (DRY_RUN)
    */
-  constructor({ path, fingerprint, log }) {
+  constructor({ path, fingerprint, log, readOnly = false }) {
     this.path = path;
+    this.readOnly = readOnly;
     this.fingerprint = fingerprint;
     this.log = log;
     /** @type {Record<string, Map<string, number | string>>} */
@@ -180,7 +182,7 @@ class ScanCache {
    *   retried on the next flush); true when saved, unchanged or in-memory
    */
   flush() {
-    if (!this.dirty || !this.path) return true;
+    if (!this.dirty || !this.path || this.readOnly) return true;
     const data = { version: FILE_VERSION, fingerprint: this.fingerprint };
     for (const ns of NAMESPACES) data[ns] = Object.fromEntries(this.maps[ns]);
     if (!saveJsonAtomic(this.path, data, this.log, 'scan cache')) return false;

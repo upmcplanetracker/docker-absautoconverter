@@ -53,6 +53,10 @@ services:
       # CRON_SETTING: "20 * * * *"
       # RUN_ON_START: "false"
       MAX_PARALLEL_CONVERSIONS: "3"              # default 5
+      # BACKFILL_SLOTS: "true"                   # refill a slot as soon as an encode finishes
+      # DRY_RUN: "true"                          # only log what would be done
+      # APPRISE_URL: "http://apprise:8000/notify"  # turns notifications on
+      # APPRISE_URLS: "ntfy://your-topic"          # targets for /notify
       BITRATE: "128k"                            # or "source"
       # BITRATE_CAP: "64k"
       # CODEC: "aac"                             # "copy" = stream copy, no re-encode
