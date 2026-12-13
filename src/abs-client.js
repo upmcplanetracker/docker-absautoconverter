@@ -151,7 +151,9 @@ class AbsClient {
    * look deleted. Used to find cache entries for books removed from ABS.
    * @param {string} libraryId
    * @param {number} page zero-based
-   * @returns {Promise<{ ids: string[], hasMore: boolean }>}
+   * @returns {Promise<{ ids: string[], hasMore: boolean, total: number | null }>}
+   *   `total` is ABS's item count at the time of this page, so the caller can
+   *   tell when the library changed while it was paging
    */
   async listItemIds(libraryId, page) {
     const { data } = await this.http.get(`/api/libraries/${encodeURIComponent(libraryId)}/items`, {
@@ -161,7 +163,7 @@ class AbsClient {
     const { results } = data;
     const total = typeof data.total === 'number' ? data.total : null;
     const hasMore = results.length >= PAGE_SIZE && (total == null || (page + 1) * PAGE_SIZE < total);
-    return { ids: results.filter((r) => r && r.id).map((r) => r.id), hasMore };
+    return { ids: results.filter((r) => r && r.id).map((r) => r.id), hasMore, total };
   }
 
   /**

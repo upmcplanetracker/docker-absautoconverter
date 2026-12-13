@@ -181,3 +181,17 @@
 - [x] Count/list cached skips, reword idle message, `LOG_SKIPS` + tests
 - [x] Docs, quadlet, compose
 - [x] Verify: lint, tests
+
+## Boundary audit follow-up (Dec 2026)
+
+- [x] Repro script for findings A–H against `main` (all 8 reproduced; all fixed on the branch)
+- [x] A: `saveJsonAtomic` full-write loop + test
+- [x] B/C/D: `handleTaskFinished` action filter, clears `uncertain`; `sendStart` re-tracks only the live entry + tests
+- [x] E: blocked single-file books not cached, skip line once per version + test
+- [x] F: `listItemIds` returns `total`; prune checks listing consistency + tests
+- [x] G: `healthcheck.js` trims `HEALTH_FILE`
+- [x] H: `assertWritable` rejects directories + test
+- [x] Docs: CONFIGURATION.md behaviour drift, plan.md module list, `APPRISE_URLS_FILE` in Compose and Quadlet (env cross-check script: no other gaps)
+- [x] Rebased onto `main` after #25 (`LOG_SKIPS`); E also stops blocked books being counted as unchanged skips; `LOG_SKIPS` docs row says the count is partial
+- [x] Verify: lint, 169 tests (10 new fail on `main`), repro script, startup smoke test
+- [x] Branch, push, open PR

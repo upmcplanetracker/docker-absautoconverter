@@ -3,6 +3,10 @@
 This fork no longer tracks upstream (cutzenfriend/docker-absautoconverter). The
 goal is a smaller, safer, testable service with the same feature set.
 
+Sections are in the order the work was done; where a later section changes
+something, the later one describes the current code. User-facing behaviour is
+documented in `docs/CONFIGURATION.md`.
+
 ## Bug fixes
 
 | # | Problem | Fix |
@@ -21,15 +25,19 @@ goal is a smaller, safer, testable service with the same feature set.
 ## Structure
 
 ```
-index.js            entry: config, scheduling, signals, heartbeat
-healthcheck.js      container HEALTHCHECK
-src/config.js       env parsing/validation (pure)
-src/log.js          timestamped logger, error formatting
-src/abs-client.js   Audiobookshelf API wrapper
-src/failures.js     FailureTracker (persisted, atomic, auto-reset)
-src/media.js        pure helpers: bitrate choice, tag diff, outcome evaluation
-src/converter.js    Converter: one cycle = outcomes, multi-file, single-file
-test/*.test.js      node:test unit tests
+index.js              entry: config, startup checks, scheduling, backfill, signals, heartbeat
+healthcheck.js        container HEALTHCHECK (monotonic heartbeat age, cycle length)
+src/config.js         env parsing/validation (pure apart from *_FILE reads)
+src/log.js            timestamped logger, error formatting and classification
+src/abs-client.js     Audiobookshelf API wrapper (Bearer auth, no redirects, body validation)
+src/persist.js        atomic, fsynced JSON state files; corrupt/unsupported files moved aside
+src/failures.js       FailureTracker (persisted, auto-reset on metadata change)
+src/scan-cache.js     ScanCache (needs-nothing, encoded, pending encodes/embeds)
+src/media.js          pure helpers: bitrate choice, tag diff, sizes, outcome evaluation
+src/converter.js      Converter: one cycle = outcomes, multi-file, single-file, prune
+src/progress-feed.js  ABS Socket.IO feed: task_progress, task_finished
+src/notify.js         Apprise API notifications
+test/*.test.js        node:test unit tests
 ```
 
 ## Packaging
@@ -68,7 +76,7 @@ a restart partway through means the tail of the library is rarely checked.
 | `src/config.js` | New `SCAN_CACHE_PATH` (default unset = in-memory only, same opt-in model as `FAILURE_PERSIST_PATH`). `SINGLE_FILE_CHECK_BUDGET` default raised 100 → 500 so typical libraries are fully checked in one cycle |
 | `src/converter.js` | Replace both `Map`s with the injected `ScanCache`; call `flush()` at the end of every cycle (one write per cycle, not one per book) |
 | `index.js` | Construct + `load()` the cache; `flush()` on SIGTERM/SIGINT after the running cycle finishes |
-| Pruning | Entries are only an `updatedAt` per item (~60 bytes); deleted books are left in place. A changed `updatedAt` already invalidates an entry, so a stale entry can never cause a wrong skip |
+| Pruning | Entries are only an `updatedAt` per item (~60 bytes); deleted books are left in place (since replaced by `PRUNE_DELETED`, see "Prune deleted books"). A changed `updatedAt` already invalidates an entry, so a stale entry can never cause a wrong skip |
 | Docs | README env table + behaviour note; quadlet + compose examples set `SCAN_CACHE_PATH=/data/scan-cache.json` |
 
 **Correctness.** ABS bumps `updatedAt` on any metadata edit, rescan or file
@@ -158,7 +166,8 @@ encode then looks failed: the `encoded` record is dropped, a failure is
 counted and the book is re-encoded (up to `MAX_CONVERSION_FAILURES`).
 `checkEncodeOutcome` now calls `POST /api/items/:id/scan` first; ABS
 re-probes audio files whose mtime/size changed (`BookScanner` →
-`AudioFileScanner.executeMediaFileScans`). A rescan error is ignored.
+`AudioFileScanner.executeMediaFileScans`). A rescan error is ignored (later
+refined: a rescan with no answer defers the check, see "Boundary audit" #4).
 
 ## Four log lines per book
 
@@ -380,3 +389,26 @@ come from the existing `getItemDetails` data, so no extra requests.
 
 - Scheduled cycles log how many books were skipped as unchanged; `LOG_SKIPS` lists the titles.
 - "No audiobooks to convert" is only said when nothing is running.
+
+## Boundary audit follow-up (Dec 2026)
+
+Second pass over every external boundary after the backfill, dry-run and
+Apprise features landed. Each row was reproduced against `main` (d28731f) with
+a standalone script before fixing.
+
+| # | Boundary | Problem | Effect | Fix |
+|---|----------|---------|--------|-----|
+| A | File I/O | `saveJsonAtomic` writes with one `fs.writeSync` call and ignores its return value. On a nearly full disk `write(2)` can return a short count | Truncated JSON is fsynced and renamed over the good file; next start moves it aside as corrupt: `encoded`, pending work and failure counts lost → duplicate encodes | Write in a loop until every byte is written; a zero-byte write is an error, so the old file stays |
+| B | Socket vs HTTP | `task_finished` can resolve an encode/embed before the start POST answers (slow proxy, short embed). The late 2xx then re-tracks the resolved entry | Outcome checked and logged twice, conversion log line duplicated, batch summary miscounted, an embed slot held | Re-track only if the entry is still the live pending one |
+| C | Socket vs HTTP | A start whose POST got no answer stays `uncertain`, and an uncertain failure is never counted, even when ABS's `task_finished` proves it ran | Behind a proxy that always times out the start, a book that always fails is retried forever, ignoring `MAX_CONVERSION_FAILURES` | `task_finished` for the item clears `uncertain` |
+| D | Socket | `task_finished` is matched by item only. Any other ABS task naming the item (a user-started embed, a podcast download) judges a running encode | Encode judged failed mid-run: failure counted, `encoded` dropped, completion never logged | Ignore events whose `action` doesn't match the pending work (`encode-m4b` / `embed-metadata`); events without an action keep the old behaviour |
+| E | Restarts / state | A single-file book at the failure limit is cached as "needs nothing" (`singleFile`) | Deleting its `failures.json` entry (the documented retry), raising `MAX_CONVERSION_FAILURES`, or unsetting `FAILURE_PERSIST_PATH` never retries it; multi-file books do retry. Since #25, `LOG_SKIPS` also reports it as "unchanged since it last needed nothing" | Blocked books are not cached; the skip line is logged once per book version instead |
+| F | API paging | Prune pages with offsets. A book deleted while the listing runs shifts a live book onto a page already read | The live book looks deleted: its `encoded` record and failure count are pruned → stale-bitrate re-encode guard lost, blocked book unblocked | `listItemIds` returns ABS's `total`; prune is skipped unless every page reports the same total and the unique IDs cover it |
+| G | Env vars | `loadConfig` trims `HEALTH_FILE`; `healthcheck.js` reads it raw | A stray space makes the health check read a missing file → container killed and restarted in a loop | Health check trims and treats blank as unset, like the app |
+| H | Env vars / file I/O | `assertWritable` accepts a directory | `CONVERSION_LOG_PATH` pointing at a directory passes startup, then every append fails (warning only) | Startup refuses a path that is a directory |
+
+### Checked and left as is
+
+- `PRUNE_DELETED` can't tell "deleted from ABS" from "library removed from `LIBRARY_ID`": removing a library forgets its books' records. Documented.
+- An ABS restart mid-encode makes ABS drop the task; the outcome is judged failed and counted. Visible in the log, and the count resets on a metadata edit.
+- `DOMAIN` with embedded credentials is printed in the startup config line. Out of scope (not loss/crash/duplication); use a header-free URL.

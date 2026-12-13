@@ -74,6 +74,9 @@ Environment=MAX_PARALLEL_CONVERSIONS=3
 # Apprise API notifications (finished batches, books that keep failing)
 # Environment=APPRISE_URL=http://apprise:8000/notify
 # Environment=APPRISE_URLS=ntfy://your-topic
+# Or the targets from a Podman secret (they usually hold tokens):
+# Secret=apprise_urls,type=mount,target=/run/secrets/apprise_urls,mode=0400,uid=1000
+# Environment=APPRISE_URLS_FILE=/run/secrets/apprise_urls
 Environment=BITRATE=128k
 # Environment=BITRATE_CAP=64k
 # Environment=CODEC=aac

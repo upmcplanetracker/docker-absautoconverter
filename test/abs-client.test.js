@@ -131,7 +131,7 @@ test('redirects are not followed', () => {
 test('listItemIds lists every item without a track filter or title requirement', async () => {
   const { http, requests } = recordingHttp({ results: [{ id: 'a' }, { id: 'b', media: {} }, {}], total: 3 });
   const result = await new AbsClient({}, http).listItemIds('lib 1', 0);
-  assert.deepEqual(result, { ids: ['a', 'b'], hasMore: false });
+  assert.deepEqual(result, { ids: ['a', 'b'], hasMore: false, total: 3 });
   assert.doesNotMatch(requests[0].url, /filter=/);
   assert.match(requests[0].url, /\/api\/libraries\/lib%201\/items\?/);
 });
