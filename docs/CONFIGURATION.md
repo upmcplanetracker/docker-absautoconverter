@@ -12,6 +12,15 @@ On a cron schedule (default: hourly at minute 20), each cycle:
 
 Only one cycle runs at a time. Encodes run inside ABS, so stopping the container never interrupts one. With `LOG_PROGRESS`, a finished encode or embed is checked as soon as ABS reports it, not at the next cycle.
 
+## Backfill
+
+By default, slots are filled only when a cycle runs: with 5 slots and 9 books to convert, 5 start now and 4 at the next scheduled run. With `BACKFILL_SLOTS=true`, each finished encode immediately starts the next book until none are left. `MAX_PARALLEL_CONVERSIONS` remains the cap.
+
+- The schedule still finds new books; backfill only starts after an encode begun by this converter finishes.
+- A book that fails is not retried by backfill, only by the next scheduled run.
+- It uses ABS's Socket.IO feed (admin API key), even with `LOG_PROGRESS=false`. If an event is missed, the next scheduled run fills the slots.
+- ABS stays busy until the queue is empty, which matters on a first run over a large library.
+
 ## Running
 
 Image: `ghcr.io/upmcplanetracker/docker-absautoconverter` (`linux/amd64`, `linux/arm64`). `latest` follows `main`; pin a version tag (e.g. `:2.1.0`) to control upgrades.
@@ -43,6 +52,7 @@ The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_
 | `LIBRARY_ID` | **required** | Library ID(s), comma-separated |
 | `TOKEN` / `TOKEN_FILE` | **required** (one) | ABS admin API token, or a path to a file containing it |
 | `MAX_PARALLEL_CONVERSIONS` | `5` | Max concurrent encodes, including ones already running in ABS |
+| `BACKFILL_SLOTS` | `false` | Refill a slot as soon as an encode finishes, instead of waiting for the next cycle. See [Backfill](#backfill) |
 | `CRON_SETTING` | `20 * * * *` | Cron schedule |
 | `RUN_ON_START` | `false` | Also run a cycle at startup |
 | `BITRATE` | `128k` | Encode bitrate, or `source` to match each book |

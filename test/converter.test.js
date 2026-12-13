@@ -1011,3 +1011,69 @@ test('a book without updatedAt is never treated as already checked', async () =>
   await converter.runCycle();
   assert.equal(fetched, 2);
 });
+
+/** Two-slot converter over three multi-file books; `done` marks one as merged */
+function backfillSetup() {
+  const details = { a: mp3s(3), b: mp3s(3), c: mp3s(3) };
+  const ctx = setup({ multi: [item('a'), item('b'), item('c')], details });
+  ctx.done = (id) => {
+    details[id] = { updatedAt: 2, metadata: {}, files: [{ path: `/lib/x/${id}.m4b`, codec: 'aac', bitrateKbps: 64, metaTags: {} }] };
+  };
+  // Like ABS: a started encode is listed until it ends (done() or fail())
+  const ended = [];
+  ctx.fail = (id) => ended.push(id);
+  const markDone = ctx.done;
+  ctx.done = (id) => { markDone(id); ended.push(id); };
+  ctx.client.getTasks = async () => {
+    const running = ctx.client.calls.encode.map((c) => c.id);
+    for (const id of ended) if (running.includes(id)) running.splice(running.indexOf(id), 1);
+    return { activeCount: running.length, activeItemIds: new Set(running), embedBusyItemIds: new Set() };
+  };
+  return ctx;
+}
+const started = (client) => client.calls.encode.map((c) => c.id);
+
+test('backfill starts the next book and holds the summary until the queue is empty', async () => {
+  const { converter, client, logs, done } = backfillSetup();
+  await converter.runCycle();
+  assert.deepEqual(started(client), ['a', 'b']);
+
+  // The fake ABS keeps listing all three, so mark finished ones as no longer multi-file
+  const finish = async (id) => {
+    done(id);
+    assert.equal(converter.isPendingEncode(id), true);
+    assert.equal(await converter.handleTaskFinished(id, {}, { deferSummary: true }), false);
+    converter.scanCache.set(SKIPPED_M4B, id, 1);
+    return converter.runCycle({ backfill: true });
+  };
+  assert.equal(await finish('a'), false);
+  assert.deepEqual(started(client), ['a', 'b', 'c']);
+  assert.equal(await finish('b'), false);
+  assert.equal(await finish('c'), true);
+  assert.equal(logs.filter((l) => l.startsWith('All work finished')).length, 1);
+  assert.ok(logs.some((l) => /All work finished: 3 converted/.test(l)));
+});
+
+test('backfill does not retry a failed book; the next scheduled cycle does', async () => {
+  const { converter, client, fail } = backfillSetup();
+  await converter.runCycle();
+  fail('a');
+  await converter.handleTaskFinished('a', { isFailed: true }, { deferSummary: true });
+  await converter.runCycle({ backfill: true });
+  assert.deepEqual(started(client), ['a', 'b', 'c']);
+  fail('b');
+  await converter.handleTaskFinished('b', { isFailed: true }, { deferSummary: true });
+  await converter.runCycle({ backfill: true });
+  assert.deepEqual(started(client), ['a', 'b', 'c']);
+  await converter.runCycle();
+  // c still holds one of the two slots
+  assert.deepEqual(started(client), ['a', 'b', 'c', 'a']);
+});
+
+test('backfill does not prune', async () => {
+  const { converter } = setup({}, { pruneDeleted: true });
+  let prunes = 0;
+  converter.pruneDeleted = async () => { prunes++; return 0; };
+  await converter.runCycle({ backfill: true });
+  assert.equal(prunes, 0);
+});

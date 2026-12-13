@@ -74,7 +74,7 @@ class ProgressFeed {
 
     socket.on('auth_failed', (data) => {
       const reason = (data && data.message) || 'unknown reason';
-      this.log(`WARNING: Live progress disabled: Audiobookshelf rejected the socket login (${reason}). Progress needs an API key that belongs to an admin user`);
+      this.log(`WARNING: Live progress disabled: Audiobookshelf rejected the socket login (${reason}). Progress and BACKFILL_SLOTS need an API key that belongs to an admin user`);
       this.stop();
     });
 

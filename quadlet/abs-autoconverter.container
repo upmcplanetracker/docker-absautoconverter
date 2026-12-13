@@ -67,6 +67,8 @@ Environment=TOKEN_FILE=/run/secrets/abs_token
 # Environment=CRON_SETTING=20 * * * *
 # Environment=RUN_ON_START=false
 Environment=MAX_PARALLEL_CONVERSIONS=3
+# Refill a slot as soon as an encode finishes, until nothing is left to convert
+# Environment=BACKFILL_SLOTS=true
 Environment=BITRATE=128k
 # Environment=BITRATE_CAP=64k
 # Environment=CODEC=aac

@@ -60,19 +60,26 @@ const scanCache = new ScanCache({ path: config.scanCachePath, fingerprint: scanF
 orExit(() => scanCache.load());
 const converter = new Converter({ config, client: new AbsClient(config), failures, scanCache, log });
 
-const progressFeed = config.logProgress
+// BACKFILL_SLOTS relies on the same feed's task_finished events
+const progressFeed = config.logProgress || config.backfillSlots
   ? new ProgressFeed({
     domain: config.domain,
     token: config.token,
     log,
-    onProgress: (itemId, pct) => converter.reportProgress(itemId, pct),
+    onProgress: (itemId, pct) => {
+      if (config.logProgress) converter.reportProgress(itemId, pct);
+    },
     // Resolve a finished encode or embed right away so its completion line
     // isn't deferred to the next cron cycle; after the batch summary, say
     // when the next cycle runs
     onFinished: (itemId, finishedTask) => {
       if (shuttingDown) return;
-      converter.handleTaskFinished(itemId, finishedTask)
-        .then((batchDone) => { if (batchDone) logNextRun(); })
+      const backfill = config.backfillSlots && converter.isPendingEncode(itemId);
+      converter.handleTaskFinished(itemId, finishedTask, { deferSummary: backfill })
+        .then((batchDone) => {
+          if (backfill) runCycle('backfill');
+          else if (batchDone) logNextRun();
+        })
         .catch((error) => log(`Error checking finished task for item ${itemId}: ${describeError(error)}`));
     },
   })
@@ -86,6 +93,8 @@ let cycleStartedMono = null;
 /** Promise of the running cycle, so shutdown can wait for it. */
 let currentCycle = null;
 let shuttingDown = false;
+/** An encode finished while a cycle was running; backfill once it ends */
+let backfillWanted = false;
 
 /**
  * Run one cycle unless one is already running (single-flight), so a slow
@@ -94,20 +103,29 @@ let shuttingDown = false;
  */
 function runCycle(reason) {
   if (shuttingDown) return Promise.resolve();
+  const backfill = reason === 'backfill';
   if (currentCycle) {
+    if (backfill) {
+      backfillWanted = true;
+      return currentCycle;
+    }
     log(`Previous cycle still running (started ${cycleStartedAt.toISOString()}), skipping ${reason} run`);
     return currentCycle;
   }
   cycleStartedAt = new Date();
   cycleStartedMono = monotonicMs();
-  currentCycle = converter.runCycle()
+  currentCycle = converter.runCycle({ backfill })
+    .then((batchDone) => { if (!backfill || batchDone) logNextRun(); })
     .catch((error) => log(`Unhandled error in conversion cycle: ${describeError(error)}`))
-    .then(logNextRun)
     .finally(() => {
       cycleStartedAt = null;
       cycleStartedMono = null;
       currentCycle = null;
       writeHeartbeat();
+      if (backfillWanted) {
+        backfillWanted = false;
+        runCycle('backfill');
+      }
     });
   return currentCycle;
 }

@@ -58,6 +58,9 @@ function progressBar(percent) {
  * injected ScanCache (both optionally persisted). Starts and outcomes are
  * flushed as they happen; "needs nothing" results once per cycle.
  *
+ * A backfill cycle (BACKFILL_SLOTS) is the same cycle run when an encode
+ * finishes, without pruning and without retrying books that just failed.
+ *
  * Outcomes are tallied per batch (everything started since the converter was
  * last idle). When the last pending outcome resolves, one summary line is
  * logged for the whole batch.
@@ -87,6 +90,8 @@ class Converter {
     this.batch = emptyBatch();
     /** True while runCycle() runs; the batch summary then waits for its end */
     this.cycleRunning = false;
+    /** Books that failed since the last scheduled cycle; backfill leaves them alone */
+    this.recentFailures = new Set();
     this.restorePending();
   }
 
@@ -133,20 +138,35 @@ class Converter {
     this.scanCache.delete(entry.embed ? PENDING_EMBEDS : PENDING_ENCODES, itemId);
   }
 
-  /** Run one full cycle, then persist scan results. Never throws for expected API errors. */
-  async runCycle() {
+  /**
+   * Run one cycle, then persist scan results. Never throws for expected API errors.
+   * @param {{ backfill?: boolean }} [options] `backfill`: only refill free slots
+   * @returns {Promise<boolean>} true if the cycle ended a batch (summary logged)
+   */
+  async runCycle({ backfill = false } = {}) {
     this.cycleRunning = true;
+    if (!backfill) this.recentFailures.clear();
     try {
-      await this.runCycleSteps();
+      await this.runCycleSteps(backfill);
     } finally {
       this.cycleRunning = false;
       this.scanCache.flush();
       this.failures.flush();
     }
-    this.maybeFinishBatch();
+    return this.maybeFinishBatch();
   }
 
-  async runCycleSteps() {
+  /**
+   * True if the item is an encode started here whose outcome is still open,
+   * i.e. one that holds a slot worth refilling when it finishes.
+   * @param {string} itemId
+   */
+  isPendingEncode(itemId) {
+    const pending = this.pending.get(itemId);
+    return Boolean(pending && !pending.embed);
+  }
+
+  async runCycleSteps(backfill) {
     await this.resolveLibraryLabels();
     let tasks;
     try {
@@ -159,11 +179,11 @@ class Converter {
     await this.processPending(tasks);
 
     let slots = this.config.maxParallelConversions - tasks.activeCount;
-    this.log(`Active conversions: ${tasks.activeCount}, available slots: ${Math.max(slots, 0)}`);
+    this.log(`${backfill ? 'Backfill: active' : 'Active'} conversions: ${tasks.activeCount}, available slots: ${Math.max(slots, 0)}`);
 
     let started = 0;
     if (slots > 0) {
-      const multi = await this.processMultiFile(slots, tasks);
+      const multi = await this.processMultiFile(slots, tasks, backfill);
       slots -= multi;
       started += multi;
     }
@@ -171,15 +191,16 @@ class Converter {
     let embedsStarted = 0;
     const wantsSingleConversions = (this.config.convertSingleFiles || this.config.convertNonM4b) && slots > 0;
     if (wantsSingleConversions || this.config.embedMetadata) {
-      const result = await this.processSingleFile(slots, tasks);
+      const result = await this.processSingleFile(slots, tasks, backfill);
       started += result.started;
       embedsStarted = result.embedsStarted;
     }
 
-    const pruned = await this.pruneDeleted();
+    const pruned = backfill ? 0 : await this.pruneDeleted();
     const pruneText = pruned > 0 ? `pruned ${pruned} deleted book(s)` : '';
     // Books checked and skipped this cycle already logged their reasons above
     if (started === 0 && embedsStarted === 0) {
+      if (backfill) return;
       this.log(pruneText ? `No audiobooks to convert (${pruneText})` : 'No audiobooks to convert');
       return;
     }
@@ -276,10 +297,12 @@ class Converter {
    * in between). Unknown items are ignored.
    * @param {string} itemId
    * @param {{ isFailed?: boolean, error?: string | null }} [task] the task as ABS sent it
+   * @param {{ deferSummary?: boolean }} [options] `deferSummary`: a backfill
+   *   cycle follows and may add to this batch, so leave the summary to it
    * @returns {Promise<boolean>} true if this resolved the last pending outcome
    *   of a batch (its summary has been logged)
    */
-  async handleTaskFinished(itemId, task = {}) {
+  async handleTaskFinished(itemId, task = {}, { deferSummary = false } = {}) {
     const pending = this.pending.get(itemId);
     if (!pending || pending.resolving) return false;
     if (task.isFailed) {
@@ -292,7 +315,7 @@ class Converter {
     } finally {
       this.scanCache.flush();
     }
-    return this.maybeFinishBatch();
+    return deferSummary ? false : this.maybeFinishBatch();
   }
 
   // ------------------------------------------------------------ batch summary
@@ -485,6 +508,7 @@ class Converter {
     } else {
       // Not encoded after all: let the scan retry it (subject to the failure limit)
       this.scanCache.delete(ENCODED, itemId);
+      this.recentFailures.add(itemId);
       if (pending.uncertain) {
         // The start request got no answer, so ABS may never have received it
         this.logFor(pending.libraryId)(`"${pending.title}" was not converted (the start request got no answer), it will be retried`);
@@ -661,6 +685,7 @@ class Converter {
         log(`Error starting ${what} for "${item.title}": ${describeError(error)}`);
         this.untrackPending(item.id, entry);
         undo();
+        this.recentFailures.add(item.id);
         this.scanCache.flush();
         const kind = what === 'conversion' ? 'Starting conversion' : 'Starting metadata embed';
         if (isClientError(error)) this.failures.record(item.id, item.title, item.metadataKey, kind);
@@ -764,7 +789,7 @@ class Converter {
    * slots are used up.
    * @returns {Promise<number>} conversions started
    */
-  async processMultiFile(slots, tasks) {
+  async processMultiFile(slots, tasks, backfill = false) {
     let started = 0;
 
     for (const libraryId of this.config.libraryIds) {
@@ -778,6 +803,7 @@ class Converter {
           if (this.scanCache.isCurrent(SKIPPED_M4B, item.id, item.updatedAt)) continue;
           if (this.isBusy(item.id, tasks)) { busy++; continue; }
           if (this.failures.isBlocked(item.id, item.metadataKey, item.title)) { blocked++; continue; }
+          if (backfill && this.recentFailures.has(item.id)) continue;
 
           let details;
           try {
@@ -806,8 +832,8 @@ class Converter {
 
         if (slots <= 0) break;
       }
-      if (busy > 0) log(`Skipped ${busy} multi-file book(s) already converting or awaiting outcome`);
-      if (blocked > 0) log(`Skipped ${blocked} multi-file book(s) with too many failures (edit them in Audiobookshelf to retry)`);
+      if (busy > 0 && !backfill) log(`Skipped ${busy} multi-file book(s) already converting or awaiting outcome`);
+      if (blocked > 0 && !backfill) log(`Skipped ${blocked} multi-file book(s) with too many failures (edit them in Audiobookshelf to retry)`);
       if (slots <= 0) break;
     }
     return started;
@@ -823,7 +849,7 @@ class Converter {
    * capped per cycle by SINGLE_FILE_CHECK_BUDGET.
    * @returns {Promise<{ started: number, embedsStarted: number }>}
    */
-  async processSingleFile(slots, tasks) {
+  async processSingleFile(slots, tasks, backfill = false) {
     const { config } = this;
     let budget = config.singleFileCheckBudget;
     let totalStarted = 0;
@@ -843,6 +869,7 @@ class Converter {
           if (!hasCapacity()) break;
           if (this.scanCache.isCurrent(SINGLE_FILE, item.id, item.updatedAt)) continue;
           if (this.isBusy(item.id, tasks)) continue;
+          if (backfill && this.recentFailures.has(item.id)) continue;
           if (this.failures.isBlocked(item.id, item.metadataKey, item.title)) {
             log(`Single-file skip: ${item.title} — too many failed attempts`);
             this.scanCache.set(SINGLE_FILE, item.id, item.updatedAt);

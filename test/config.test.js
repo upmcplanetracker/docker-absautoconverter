@@ -144,3 +144,9 @@ test('every boolean setting accepts true/1/yes/on and false/0/no/off in any case
 test('PRUNE_DELETED defaults to on', () => {
   assert.equal(loadConfig(base).config.pruneDeleted, true);
 });
+
+test('BACKFILL_SLOTS defaults to off and can be enabled', () => {
+  assert.equal(loadConfig(base).config.backfillSlots, false);
+  assert.equal(loadConfig({ ...base, BACKFILL_SLOTS: 'true' }).config.backfillSlots, true);
+  assert.throws(() => loadConfig({ ...base, BACKFILL_SLOTS: 'sometimes' }), /BACKFILL_SLOTS/);
+});

@@ -357,3 +357,10 @@ The `DO_NOT_MERGE_M4B` skip line also shows file count and total size
 (`Skipping (contains an m4b file): Book (4 files, 380.2 MB)`), logged once
 per book like before. Metadata embeds are unchanged (no re-encode, no meaningful size change). Sizes
 come from the existing `getItemDetails` data, so no extra requests.
+
+## Slot backfill (`BACKFILL_SLOTS`)
+
+- Opt-in (default off). When an encode this converter started finishes, run a backfill cycle that refills free slots from the queue until nothing is left.
+- `MAX_PARALLEL_CONVERSIONS` stays the cap; it is recomputed from ABS's task list on every backfill.
+- A backfill cycle skips pruning, and skips books that failed since the last scheduled run (so retries aren't burned in minutes).
+- Needs the Socket.IO feed, so it connects even with `LOG_PROGRESS=false`. Missed events are covered by the next scheduled run.
