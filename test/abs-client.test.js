@@ -40,7 +40,7 @@ test('listItems maps results and builds the base64 filter', async () => {
   const { items, hasMore } = await new AbsClient({}, http).listItems('lib 1', 'multi', 2);
   assert.equal(items.length, 1);
   assert.equal(hasMore, false);
-  assert.deepEqual({ ...items[0], metadataKey: undefined }, { id: 'li_1', title: 'A', updatedAt: 5, isFile: true, metadataKey: undefined, tags: [] });
+  assert.deepEqual({ ...items[0], metadataKey: undefined }, { id: 'li_1', title: 'A', updatedAt: 5, isFile: true, metadataKey: undefined, tags: [], addedAt: null });
   assert.equal(items[0].metadataKey, metadataKey({ title: 'A' }));
   assert.equal(tracksFilter('multi'), 'tracks.bXVsdGk=');
   assert.equal(requests[0].url, 'https://abs.example.com/api/libraries/lib%201/items?limit=100&page=2&filter=tracks.bXVsdGk%3D');
@@ -144,4 +144,11 @@ test('listItems returns lower-cased tags; getItemDetails returns each file lengt
   const details = recordingHttp({ media: { audioFiles: [{ duration: 3600.5, metadata: {} }, { duration: 0, metadata: {} }] } });
   const { files } = await new AbsClient({}, details.http).getItemDetails('a');
   assert.deepEqual(files.map((f) => f.durationSec), [3600.5, null]);
+});
+
+test('listItems returns addedAt only when it is a usable timestamp', async () => {
+  const meta = { metadata: { title: 'T' } };
+  const { http } = recordingHttp({ results: [{ id: 'a', addedAt: 1765650000000, media: meta }, { id: 'b', addedAt: '2026', media: meta }, { id: 'c', media: meta }], total: 3 });
+  const { items } = await new AbsClient({}, http).listItems('lib', 'multi', 0);
+  assert.deepEqual(items.map((i) => i.addedAt), [1765650000000, null, null]);
 });

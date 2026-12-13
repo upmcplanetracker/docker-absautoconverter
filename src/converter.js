@@ -100,6 +100,11 @@ class Converter {
     this.skipNoted = new Map();
     /** EXCLUDE_TAG values, lower-cased */
     this.excludeTags = new Set(config.excludeTags || []);
+    /**
+     * Earliest end (ms) of a NEW_BOOK_HOLD_MINUTES hold seen in the last
+     * cycle, or null; index.js runs a cycle then
+     */
+    this.nextHoldEnd = null;
     this.restorePending();
   }
 
@@ -155,6 +160,7 @@ class Converter {
     this.cycleRunning = true;
     /** Titles this cycle skipped on the scan cache's word */
     this.cachedSkips = [];
+    this.nextHoldEnd = null;
     if (!backfill) this.recentFailures.clear();
     try {
       await this.runCycleSteps(backfill);
@@ -445,6 +451,25 @@ class Converter {
    */
   isExcluded(item) {
     return this.excludeTags.size > 0 && Array.isArray(item.tags) && item.tags.some((t) => this.excludeTags.has(t));
+  }
+
+  /**
+   * NEW_BOOK_HOLD_MINUTES: if the book was added to ABS too recently to be
+   * touched, log it (once per version), remember the hold's end and return
+   * true. A book with no `addedAt` is not held.
+   * @param {{ id: string, title: string, addedAt?: number | null, updatedAt: number | string | null }} item
+   * @param {(msg: string) => void} log
+   * @param {string} prefix start of the log line, e.g. "Single-file skip"
+   */
+  isHeld(item, log, prefix) {
+    const holdMs = (this.config.newBookHoldMinutes || 0) * 60 * 1000;
+    if (holdMs === 0 || !(item.addedAt > 0)) return false;
+    const now = this.now();
+    const end = item.addedAt + holdMs;
+    if (end <= now.getTime()) return false;
+    if (this.nextHoldEnd === null || end < this.nextHoldEnd) this.nextHoldEnd = end;
+    this.noteSkipOnce(item, 'held', () => log(`${prefix}: ${item.title} — new book, held until ${formatClock(new Date(end), now)} (NEW_BOOK_HOLD_MINUTES)`));
+    return true;
   }
 
   /** True if the item has a running/queued task or an unresolved outcome. */
@@ -950,6 +975,7 @@ class Converter {
             this.noteSkipOnce(item, 'excluded', () => log(`Skipping (EXCLUDE_TAG): ${item.title}`));
             continue;
           }
+          if (this.isHeld(item, log, 'Skipping')) continue;
           if (this.scanCache.isCurrent(SKIPPED_M4B, item.id, item.updatedAt)) {
             this.cachedSkips.push(item.title);
             continue;
@@ -1025,6 +1051,7 @@ class Converter {
             this.noteSkipOnce(item, 'excluded', () => log(`Single-file skip: ${item.title} — EXCLUDE_TAG`));
             continue;
           }
+          if (this.isHeld(item, log, 'Single-file skip')) continue;
           if (this.scanCache.isCurrent(SINGLE_FILE, item.id, item.updatedAt)) {
             this.cachedSkips.push(item.title);
             continue;

@@ -8,7 +8,7 @@ On a cron schedule (default: hourly at minute 20), each cycle:
 
 1. Reads ABS's task list (the cycle is skipped if that fails).
 2. Checks the outcome of earlier encodes and embeds, after asking ABS to rescan the book. A multi-file merge succeeded if one file is left; a single-file encode if it is now an `.m4b` at or below the requested bitrate (+10%). Either way the result must be as long as the source (see [Length check](#length-check)). Failures count toward `MAX_CONVERSION_FAILURES`.
-3. Fills the `MAX_PARALLEL_CONVERSIONS` slots not used by encodes already running in ABS: multi-file books first, then optionally re-encodes, converts or embeds metadata in single-file books. Books with an `EXCLUDE_TAG` tag are left alone, and with `ENCODE_HOURS` no conversion starts outside those hours.
+3. Fills the `MAX_PARALLEL_CONVERSIONS` slots not used by encodes already running in ABS: multi-file books first, then optionally re-encodes, converts or embeds metadata in single-file books. Books with an `EXCLUDE_TAG` tag are left alone, books added less than `NEW_BOOK_HOLD_MINUTES` ago wait, and with `ENCODE_HOURS` no conversion starts outside those hours.
 
 Only one cycle runs at a time. Encodes run inside ABS, so stopping the container never interrupts one. With `LOG_PROGRESS`, a finished encode or embed is checked as soon as ABS reports it, not at the next cycle.
 
@@ -29,6 +29,15 @@ If ABS doesn't report a length for every file, the check is skipped for that boo
 ## Excluding books
 
 `EXCLUDE_TAG=no-convert` (or several, comma-separated, any case) makes the converter leave every book with that tag in ABS alone: no conversion and no metadata embed. Add the tag in the book's details in ABS. The skip is logged once per book; removing the tag makes the book eligible on the next cycle. An encode or embed already running is still checked when it finishes.
+
+## Holding new books
+
+`NEW_BOOK_HOLD_MINUTES=30` gives a newly added book 30 minutes before the converter touches it (no conversion, no metadata embed), so there is time to tag it `EXCLUDE_TAG` or fix its metadata. Default `0`: no hold.
+
+- The hold counts from when ABS added the book (its `addedAt`), so a restart doesn't reset it. A book ABS reports no add time for isn't held.
+- An `EXCLUDE_TAG` added during the hold wins: the book is never converted.
+- A cycle runs when the hold ends, so a sparse `CRON_SETTING` doesn't make the book wait for the next scheduled run. `ENCODE_HOURS` still applies.
+- The hold is logged once per book, with the time it ends. Maximum `10080` (a week).
 
 ## Encode hours
 
@@ -105,6 +114,7 @@ The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_
 | `EMBED_METADATA` | `false` | Embed ABS metadata into single-file books whose tags differ |
 | `DO_NOT_MERGE_M4B` | `false` | Skip multi-file books that contain an `.m4b` part |
 | `EXCLUDE_TAG` | — | ABS tag(s), comma-separated, any case: books with one are never converted or embedded. See [Excluding books](#excluding-books) |
+| `NEW_BOOK_HOLD_MINUTES` | `0` | Leave a book alone for this many minutes after ABS added it, e.g. to tag it first. See [Holding new books](#holding-new-books) |
 | `ENCODE_HOURS` | — (any hour) | Local hours in which new conversions may start, e.g. `1-7` or `22-6,12-14`. See [Encode hours](#encode-hours) |
 | `LOG_SKIPS` | `false` | Each scheduled cycle, also list the titles not rechecked because they are unchanged. The count is always logged; it covers the books the cycle reached, so it is lower when the slots or `SINGLE_FILE_CHECK_BUDGET` run out first. A book's skip reason is logged when it is first checked; books at the failure limit are not counted (see [Failures](#failures)) |
 | `LOG_PROGRESS` | `true` | Log live progress and completions via ABS's Socket.IO feed |
@@ -140,6 +150,7 @@ Other lines you may see:
 ```
 Active conversions: 0, outside ENCODE_HOURS (01:00-07:00), not starting conversions
 [Audiobooks ed02e785] Skipping (EXCLUDE_TAG): Dracula
+[Audiobooks ed02e785] Skipping: Dracula — new book, held until 18:45 (NEW_BOOK_HOLD_MINUTES)
 WARNING: [Audiobooks ed02e785] Conversion of "Dracula" has the wrong length: 15h 25m before, 2h 10m after. Audiobookshelf replaced the original in place; restore it from a backup — item will be skipped until its metadata is edited in Audiobookshelf
 ```
 

@@ -451,3 +451,16 @@ exits cleanly passes as converted and the complete book is gone.
 ### Docs
 
 CONFIGURATION.md (how it works, env table, failures, example log, new sections), Compose, Quadlet.
+
+### 4. `NEW_BOOK_HOLD_MINUTES`
+
+**Problem.** A book added just before a scheduled cycle can be converted
+before anyone has time to tag it `EXCLUDE_TAG` (or fix its metadata).
+
+| Piece | Change |
+|-------|--------|
+| Config | `NEW_BOOK_HOLD_MINUTES`, default `0` (off), max `10080` (a week) |
+| `AbsClient.listItems` | Item gets `addedAt` (ABS `createdAt`, ms; in every item JSON shape) |
+| `Converter` | Both scans skip a book whose `addedAt` + hold is still ahead: no conversion, no embed, no request. Checked after `EXCLUDE_TAG`, so a tag added during the hold wins. Not cached; logged once per book version with the time the hold ends. Unknown `addedAt` = not held. Earliest hold end of the cycle kept as `nextHoldEnd` |
+| `index.js` | A one-shot timer runs a cycle when the earliest hold ends (only moved earlier, never cleared by a cycle that didn't reach the held books), so a 6-hourly `CRON_SETTING` doesn't add hours to the hold. A timer firing during a cycle runs once that cycle ends. `Next run` includes it |
+| State | None: the hold is computed from ABS's own timestamp, so restarts don't reset it |

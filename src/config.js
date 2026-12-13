@@ -192,6 +192,8 @@ function loadConfig(env, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) 
     healthFile: path('HEALTH_FILE') || '/tmp/abs-autoconverter-health.json',
     encodeHours,
     excludeTags,
+    // 10080 = a week; keeps the hold-end timer well under Node's 2^31-1 ms limit
+    newBookHoldMinutes: int('NEW_BOOK_HOLD_MINUTES', 0, 0, 10080),
   };
 
   // Two settings naming one file overwrite each other's state
@@ -260,6 +262,7 @@ function describeConfig(config) {
     `HTTP_TIMEOUT_MS: ${config.httpTimeoutMs}`,
     `LOG_SKIPS: ${onOff(config.logSkips)}`,
     `ENCODE_HOURS: ${config.encodeHours ? `${config.encodeHours.describe()} (new conversions only start in these hours)` : 'not set (any hour)'}`,
+    `NEW_BOOK_HOLD_MINUTES: ${config.newBookHoldMinutes > 0 ? `${config.newBookHoldMinutes} (new books are left alone this long after being added)` : '0 (off)'}`,
     `EXCLUDE_TAG: ${config.excludeTags.length > 0 ? `${config.excludeTags.join(', ')} (books with these tags are left alone)` : 'not set'}`,
     `LOG_PROGRESS: ${onOff(config.logProgress)}`,
     `PRUNE_DELETED: ${onOff(config.pruneDeleted)}${config.pruneDeleted ? ' (forget books removed from Audiobookshelf, once per cycle)' : ''}`,

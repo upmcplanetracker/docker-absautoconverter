@@ -122,8 +122,9 @@ class AbsClient {
    * @param {string} libraryId
    * @param {'single' | 'multi'} tracks
    * @param {number} page zero-based
-   * @returns {Promise<{ items: Array<{ id: string, title: string, updatedAt: number | null, isFile: boolean, metadataKey: string, tags: string[] }>, hasMore: boolean }>}
-   *   `tags` are the book's ABS tags, lower-cased for EXCLUDE_TAG
+   * @returns {Promise<{ items: Array<{ id: string, title: string, updatedAt: number | null, addedAt: number | null, isFile: boolean, metadataKey: string, tags: string[] }>, hasMore: boolean }>}
+   *   `tags` are the book's ABS tags, lower-cased for EXCLUDE_TAG; `addedAt`
+   *   is when ABS added the book (ms), for NEW_BOOK_HOLD_MINUTES
    */
   async listItems(libraryId, tracks, page) {
     const { data } = await this.http.get(`/api/libraries/${encodeURIComponent(libraryId)}/items`, {
@@ -140,6 +141,7 @@ class AbsClient {
         id: r.id,
         title: r.media.metadata.title,
         updatedAt: r.updatedAt || null,
+        addedAt: typeof r.addedAt === 'number' && r.addedAt > 0 ? r.addedAt : null,
         isFile: !!r.isFile,
         metadataKey: metadataKey(r.media.metadata),
         tags: asArray(r.media.tags).filter((t) => typeof t === 'string').map((t) => t.trim().toLowerCase()),

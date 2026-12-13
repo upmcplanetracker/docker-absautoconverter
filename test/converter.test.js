@@ -1285,3 +1285,54 @@ test('ENCODE_HOURS: idle message says why; a dry run notes the hours but still l
   assert.match(text, /\[dry run\] Outside ENCODE_HOURS \(01:00-07:00\)/);
   assert.match(text, /\[dry run\] Would start conversion: Book m/);
 });
+
+// ------------------------------------------------ NEW_BOOK_HOLD_MINUTES
+
+test('NEW_BOOK_HOLD_MINUTES holds a new book (conversion and embed), logs once, then lets it go', async () => {
+  const clock = fakeClock();
+  const addedAt = clock.now().getTime() - 5 * 60 * 1000; // added 5 minutes ago
+  const fresh = (id) => ({ ...item(id), addedAt });
+  const { converter, client, logs } = setup(
+    { multi: [fresh('m')], single: [fresh('s')], details: { m: mp3s(2), s: untaggedM4b() } },
+    { newBookHoldMinutes: 30, embedMetadata: true },
+    null,
+    clock.now,
+  );
+  await converter.runCycle();
+  await converter.runCycle();
+  assert.deepEqual(client.calls.encode, []);
+  assert.deepEqual(client.calls.embed, []);
+  assert.equal(converter.nextHoldEnd, addedAt + 30 * 60 * 1000);
+  const text = logs.join('\n');
+  assert.equal(text.match(/Skipping: Book m — new book, held until 12:25 \(NEW_BOOK_HOLD_MINUTES\)/g).length, 1);
+  assert.equal(text.match(/Single-file skip: Book s — new book, held until 12:25/g).length, 1);
+  assert.equal(converter.scanCache.get(SINGLE_FILE, 's'), undefined); // not cached
+
+  clock.advance(25 * 60); // the hold ends
+  await converter.runCycle();
+  assert.deepEqual(client.calls.encode.map((c) => c.id), ['m']);
+  assert.deepEqual(client.calls.embed, ['s']);
+  assert.equal(converter.nextHoldEnd, null);
+});
+
+test('NEW_BOOK_HOLD_MINUTES: an EXCLUDE_TAG added during the hold wins; 0 or no addedAt means no hold', async () => {
+  const clock = fakeClock();
+  const addedAt = clock.now().getTime();
+  const { converter, client } = setup(
+    { multi: [{ ...item('m'), addedAt, tags: ['no-convert'] }], details: { m: mp3s(2) } },
+    { newBookHoldMinutes: 30, excludeTags: ['no-convert'] },
+    null,
+    clock.now,
+  );
+  clock.advance(31 * 60);
+  await converter.runCycle();
+  assert.deepEqual(client.calls.encode, []);
+
+  const off = setup({ multi: [{ ...item('m'), addedAt }], details: { m: mp3s(2) } }, { newBookHoldMinutes: 0 }, null, fakeClock().now);
+  await off.converter.runCycle();
+  assert.deepEqual(off.client.calls.encode.map((c) => c.id), ['m']);
+
+  const unknown = setup({ multi: [item('m')], details: { m: mp3s(2) } }, { newBookHoldMinutes: 30 }, null, fakeClock().now);
+  await unknown.converter.runCycle();
+  assert.deepEqual(unknown.client.calls.encode.map((c) => c.id), ['m']);
+});
