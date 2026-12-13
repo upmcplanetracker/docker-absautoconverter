@@ -54,6 +54,7 @@ services:
       # RUN_ON_START: "false"
       MAX_PARALLEL_CONVERSIONS: "3"              # default 5
       # BACKFILL_SLOTS: "true"                   # refill a slot as soon as an encode finishes
+      # DRY_RUN: "true"                          # only log what would be done
       BITRATE: "128k"                            # or "source"
       # BITRATE_CAP: "64k"
       # CODEC: "aac"                             # "copy" = stream copy, no re-encode

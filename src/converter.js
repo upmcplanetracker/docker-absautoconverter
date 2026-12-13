@@ -58,6 +58,9 @@ function progressBar(percent) {
  * injected ScanCache (both optionally persisted). Starts and outcomes are
  * flushed as they happen; "needs nothing" results once per cycle.
  *
+ * With DRY_RUN, a cycle only lists what it would start: no requests that
+ * change Audiobookshelf, no outcome checks, no pruning, no limits.
+ *
  * A backfill cycle (BACKFILL_SLOTS) is the same cycle run when an encode
  * finishes, without pruning and without retrying books that just failed.
  *
@@ -176,10 +179,12 @@ class Converter {
       return;
     }
 
-    await this.processPending(tasks);
+    const { dryRun } = this.config;
+    if (!dryRun) await this.processPending(tasks);
 
-    let slots = this.config.maxParallelConversions - tasks.activeCount;
-    this.log(`${backfill ? 'Backfill: active' : 'Active'} conversions: ${tasks.activeCount}, available slots: ${Math.max(slots, 0)}`);
+    // A dry run lists every candidate, not just the first few that fit
+    let slots = dryRun ? Infinity : this.config.maxParallelConversions - tasks.activeCount;
+    if (!dryRun) this.log(`${backfill ? 'Backfill: active' : 'Active'} conversions: ${tasks.activeCount}, available slots: ${Math.max(slots, 0)}`);
 
     let started = 0;
     if (slots > 0) {
@@ -196,9 +201,13 @@ class Converter {
       embedsStarted = result.embedsStarted;
     }
 
-    const pruned = backfill ? 0 : await this.pruneDeleted();
+    const pruned = backfill || dryRun ? 0 : await this.pruneDeleted();
     const pruneText = pruned > 0 ? `pruned ${pruned} deleted book(s)` : '';
     // Books checked and skipped this cycle already logged their reasons above
+    if (dryRun) {
+      this.log(`Dry run: ${started} conversion(s) and ${embedsStarted} metadata embed(s) would be started; nothing was changed`);
+      return;
+    }
     if (started === 0 && embedsStarted === 0) {
       if (backfill) return;
       this.log(pruneText ? `No audiobooks to convert (${pruneText})` : 'No audiobooks to convert');
@@ -304,7 +313,8 @@ class Converter {
    */
   async handleTaskFinished(itemId, task = {}, { deferSummary = false } = {}) {
     const pending = this.pending.get(itemId);
-    if (!pending || pending.resolving) return false;
+    // A dry run only observes; checking an outcome would rescan the item
+    if (this.config.dryRun || !pending || pending.resolving) return false;
     if (task.isFailed) {
       const what = pending.embed ? 'metadata embed' : 'encode';
       this.logFor(pending.libraryId)(`Audiobookshelf reported the ${what} of "${pending.title}" as failed${task.error ? `: ${task.error}` : ''}`);
@@ -591,6 +601,14 @@ class Converter {
   // ---------------------------------------------------------------- starting
 
   /**
+   * Leading words of a start line.
+   * @param {string} verb used when the start really happens
+   */
+  startVerb(verb) {
+    return this.config.dryRun ? '[dry run] Would start' : verb;
+  }
+
+  /**
    * Target of an encode for log lines: "m4b @ 64k", or "m4b (stream copy)"
    * with CODEC=copy, where the bitrate is not applied.
    * @param {number} kbps
@@ -612,6 +630,7 @@ class Converter {
    *   started; either way it uses a slot
    */
   async startEncode(libraryId, item, kbps, files, singleFile) {
+    if (this.config.dryRun) return true;
     const entry = {
       libraryId,
       title: item.title,
@@ -636,6 +655,7 @@ class Converter {
    * @returns {Promise<boolean>} whether the embed was (or may have been) queued
    */
   async startEmbed(libraryId, item, differences) {
+    if (this.config.dryRun) return true;
     const entry = {
       libraryId,
       title: item.title,
@@ -823,7 +843,7 @@ class Converter {
           const sourceKbps = media.sourceKbpsOf(files);
           const kbps = media.multiFileBitrate(this.config, sourceKbps);
           const totalSize = media.describeTotalSize(files) || 'size unknown';
-          log(`Starting conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${files.length} files, ${totalSize}, source ${sourceKbps ? sourceKbps + 'k' : 'unknown'} -> ${this.describeTarget(kbps)})`);
+          log(`${this.startVerb('Starting')} conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${files.length} files, ${totalSize}, source ${sourceKbps ? sourceKbps + 'k' : 'unknown'} -> ${this.describeTarget(kbps)})`);
           if (await this.startEncode(libraryId, item, kbps, files, false)) {
             slots--;
             started++;
@@ -855,7 +875,7 @@ class Converter {
     let totalStarted = 0;
     let totalEmbedsStarted = 0;
     let embedsInFlight = [...this.pending.values()].filter((p) => p.embed).length;
-    const canEmbed = () => config.embedMetadata && embedsInFlight < config.maxPendingEmbeds;
+    const canEmbed = () => config.embedMetadata && (config.dryRun || embedsInFlight < config.maxPendingEmbeds);
     const hasCapacity = () => budget > 0 && (slots > 0 || canEmbed());
 
     for (const libraryId of config.libraryIds) {
@@ -907,7 +927,7 @@ class Converter {
             if (slots <= 0) continue; // no free slot, pick it up next cycle
             const kbps = media.singleFileBitrate(config, file.bitrateKbps);
             const totalSize = media.describeTotalSize(files) || 'size unknown';
-            log(`Starting single-file conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${codec} @ ${sourceText}, ${totalSize} -> ${this.describeTarget(kbps)})`);
+            log(`${this.startVerb('Starting')} single-file conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${codec} @ ${sourceText}, ${totalSize} -> ${this.describeTarget(kbps)})`);
             if (await this.startEncode(libraryId, item, kbps, files, true)) {
               slots--;
               started++;
@@ -925,7 +945,7 @@ class Converter {
               continue;
             }
             if (!canEmbed()) continue; // embed queue full, pick it up next cycle
-            log(`Starting metadata embed${this.failures.attemptLabel(item.id)}: ${item.title} (differs in: ${differences.join(', ')})`);
+            log(`${this.startVerb('Starting')} metadata embed${this.failures.attemptLabel(item.id)}: ${item.title} (differs in: ${differences.join(', ')})`);
             if (await this.startEmbed(libraryId, item, differences)) {
               embedsInFlight++;
               embedsStarted++;
@@ -950,7 +970,7 @@ class Converter {
 
       // Books checked in earlier cycles are cached, so a quiet cycle after the
       // initial scan is expected
-      if (checked > 0 || started > 0 || embedsStarted > 0) {
+      if (!config.dryRun && (checked > 0 || started > 0 || embedsStarted > 0)) {
         const embedText = config.embedMetadata ? `, ${embedsStarted} metadata embed(s)` : '';
         log(`Single-file scan: checked ${checked} book(s) this cycle, started ${started} conversion(s)${embedText}`);
       }

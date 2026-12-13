@@ -163,3 +163,9 @@
 - [x] README, docs, quadlet, compose
 - [x] Verify: `npm run lint`, `npm test`, mock-ABS smoke test
 - [x] Branch, push, open PR
+
+## Dry run
+
+- [x] `DRY_RUN` config, read-only state, converter path + tests
+- [x] Docs, quadlet, compose
+- [x] Verify: lint, tests, mock-ABS run

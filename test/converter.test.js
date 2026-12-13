@@ -1077,3 +1077,25 @@ test('backfill does not prune', async () => {
   await converter.runCycle({ backfill: true });
   assert.equal(prunes, 0);
 });
+
+test('DRY_RUN lists every candidate and changes nothing', async () => {
+  const scanPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dry-')), 'scan.json');
+  const { converter, client, logs } = setup(
+    { multi: [item('a'), item('b'), item('c')], details: { a: mp3s(3), b: mp3s(3), c: mp3s(3) } },
+    { dryRun: true, pruneDeleted: true },
+    { path: scanPath, fingerprint: 'f', readOnly: true },
+  );
+  await converter.runCycle();
+  assert.equal(client.calls.encode.length + client.calls.embed.length + client.calls.scan.length, 0);
+  assert.equal(logs.filter((l) => l.includes('[dry run] Would start conversion')).length, 3);
+  assert.ok(logs.some((l) => l.startsWith('Dry run: 3 conversion(s)')));
+  assert.equal(converter.pending.size, 0);
+  assert.equal(fs.existsSync(scanPath), false);
+});
+
+test('a read-only failure tracker never writes its file', () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dry-')), 'failures.json');
+  const tracker = new FailureTracker({ path: file, maxFailures: 2, log: () => {}, readOnly: true });
+  tracker.record('a', 'Book a', 'k');
+  assert.equal(fs.existsSync(file), false);
+});

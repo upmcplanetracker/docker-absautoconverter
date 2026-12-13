@@ -54,9 +54,9 @@ orExit(() => {
   }
 });
 
-const failures = new FailureTracker({ path: config.failurePersistPath, maxFailures: config.maxConversionFailures, log });
+const failures = new FailureTracker({ path: config.failurePersistPath, maxFailures: config.maxConversionFailures, log, readOnly: config.dryRun });
 orExit(() => failures.load());
-const scanCache = new ScanCache({ path: config.scanCachePath, fingerprint: scanFingerprint(config), log });
+const scanCache = new ScanCache({ path: config.scanCachePath, fingerprint: scanFingerprint(config), log, readOnly: config.dryRun });
 orExit(() => scanCache.load());
 const converter = new Converter({ config, client: new AbsClient(config), failures, scanCache, log });
 

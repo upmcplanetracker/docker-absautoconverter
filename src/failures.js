@@ -14,10 +14,12 @@ const { loadJson, saveJsonAtomic } = require('./persist');
  */
 class FailureTracker {
   /**
-   * @param {{ path: string | null, maxFailures: number, log: (msg: string) => void }} options
+   * @param {{ path: string | null, maxFailures: number, log: (msg: string) => void, readOnly?: boolean }} options
+   *   `readOnly`: load the file but never write it (DRY_RUN)
    */
-  constructor({ path, maxFailures, log }) {
+  constructor({ path, maxFailures, log, readOnly = false }) {
     this.path = path;
+    this.readOnly = readOnly;
     this.maxFailures = maxFailures;
     this.log = log;
     /** @type {Map<string, { title: string | null, count: number, metadataKey: string | null }>} */
@@ -44,7 +46,7 @@ class FailureTracker {
 
   /** Persist atomically so a kill mid-write can't leave a truncated file. */
   save() {
-    if (!this.path) return;
+    if (!this.path || this.readOnly) return;
     this.dirty = !saveJsonAtomic(this.path, Object.fromEntries(this.entries), this.log, 'failure counts');
   }
 

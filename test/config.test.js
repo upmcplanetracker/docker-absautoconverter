@@ -150,3 +150,12 @@ test('BACKFILL_SLOTS defaults to off and can be enabled', () => {
   assert.equal(loadConfig({ ...base, BACKFILL_SLOTS: 'true' }).config.backfillSlots, true);
   assert.throws(() => loadConfig({ ...base, BACKFILL_SLOTS: 'sometimes' }), /BACKFILL_SLOTS/);
 });
+
+test('DRY_RUN runs at startup and turns backfill off', () => {
+  assert.equal(loadConfig(base).config.dryRun, false);
+  const { config, warnings } = loadConfig({ ...base, DRY_RUN: 'true', BACKFILL_SLOTS: 'true' });
+  assert.equal(config.dryRun, true);
+  assert.equal(config.runOnStart, true);
+  assert.equal(config.backfillSlots, false);
+  assert.match(warnings.join('\n'), /BACKFILL_SLOTS has no effect/);
+});

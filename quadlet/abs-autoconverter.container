@@ -69,6 +69,8 @@ Environment=TOKEN_FILE=/run/secrets/abs_token
 Environment=MAX_PARALLEL_CONVERSIONS=3
 # Refill a slot as soon as an encode finishes, until nothing is left to convert
 # Environment=BACKFILL_SLOTS=true
+# Only log what would be converted or embedded; changes nothing
+# Environment=DRY_RUN=true
 Environment=BITRATE=128k
 # Environment=BITRATE_CAP=64k
 # Environment=CODEC=aac

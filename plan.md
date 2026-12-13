@@ -364,3 +364,9 @@ come from the existing `getItemDetails` data, so no extra requests.
 - `MAX_PARALLEL_CONVERSIONS` stays the cap; it is recomputed from ABS's task list on every backfill.
 - A backfill cycle skips pruning, and skips books that failed since the last scheduled run (so retries aren't burned in minutes).
 - Needs the Socket.IO feed, so it connects even with `LOG_PROGRESS=false`. Missed events are covered by the next scheduled run.
+
+## Dry run (`DRY_RUN`)
+
+- Log every conversion and embed that would happen; ignore slot and embed limits.
+- No encode, embed, rescan or prune requests; state files are loaded but not saved.
+- Runs at startup as well as on schedule; backfill is off.

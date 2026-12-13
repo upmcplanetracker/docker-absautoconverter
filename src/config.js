@@ -121,14 +121,23 @@ function loadConfig(env, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) 
     warnings.push('CONVERT_SINGLE_FILES has no effect with BITRATE=source and no BITRATE_CAP, disabling');
   }
 
+  const dryRun = bool('DRY_RUN');
+  let backfillSlots = bool('BACKFILL_SLOTS');
+  if (dryRun && backfillSlots) {
+    backfillSlots = false;
+    warnings.push('BACKFILL_SLOTS has no effect with DRY_RUN=true, disabling');
+  }
+
   const config = {
     domain,
     libraryIds,
     token,
     cronSetting,
-    runOnStart: bool('RUN_ON_START'),
+    dryRun,
+    // A dry run is for looking now, not at the next cron time
+    runOnStart: bool('RUN_ON_START') || dryRun,
     maxParallelConversions: int('MAX_PARALLEL_CONVERSIONS', 5, 1),
-    backfillSlots: bool('BACKFILL_SLOTS'),
+    backfillSlots,
     bitrateSource,
     bitrateKbps,
     bitrateCapKbps,
@@ -202,6 +211,7 @@ function describeConfig(config) {
     `TZ: ${process.env.TZ || 'UTC (container default)'}`,
     `CRON_SETTING: ${config.cronSetting}${config.runOnStart ? ' (plus one run at startup)' : ''}`,
     `MAX_PARALLEL_CONVERSIONS: ${config.maxParallelConversions} (encodes only; metadata embeds don't use these slots)`,
+    ...(config.dryRun ? ['DRY_RUN: enabled (nothing is converted, embedded or saved)'] : []),
     `BACKFILL_SLOTS: ${onOff(config.backfillSlots)}${config.backfillSlots ? ' (refill a slot as soon as an encode finishes)' : ''}`,
     `MAX_PENDING_EMBEDS: ${config.maxPendingEmbeds} (Audiobookshelf runs embeds one at a time)`,
     `BITRATE: ${bitrate}${config.bitrateCapKbps ? `, BITRATE_CAP: ${config.bitrateCapKbps}k (lower of source and cap)` : ''}`,
