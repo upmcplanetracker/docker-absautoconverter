@@ -1099,3 +1099,17 @@ test('a read-only failure tracker never writes its file', () => {
   tracker.record('a', 'Book a', 'k');
   assert.equal(fs.existsSync(file), false);
 });
+
+test('cached skips are counted, listed with LOG_SKIPS, and running encodes are not called idle', async () => {
+  const running = { activeCount: 1, activeItemIds: new Set(['z']), embedBusyItemIds: new Set() };
+  const { converter, logs } = setup(
+    { single: [item('a')], details: { a: { updatedAt: 1, metadata: {}, files: [{ path: '/lib/a.m4b', codec: 'aac', bitrateKbps: 64, metaTags: {} }] } }, tasks: running },
+    { convertSingleFiles: true, logSkips: true },
+  );
+  await converter.runCycle();
+  await converter.runCycle();
+  assert.ok(logs.includes('Skip (unchanged since last check): Book a'));
+  assert.ok(logs.some((l) => l.startsWith('1 book(s) unchanged')));
+  assert.ok(logs.includes('No new conversions to start (1 already running)'));
+  assert.ok(!logs.includes('No audiobooks to convert'));
+});

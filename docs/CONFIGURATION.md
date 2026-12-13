@@ -82,6 +82,7 @@ The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_
 | `CONVERT_NON_M4B` | `false` | Convert single-file books that aren't `.m4b` |
 | `EMBED_METADATA` | `false` | Embed ABS metadata into single-file books whose tags differ |
 | `DO_NOT_MERGE_M4B` | `false` | Skip multi-file books that contain an `.m4b` part |
+| `LOG_SKIPS` | `false` | Each scheduled cycle, also list the titles not rechecked because they are unchanged. The count is always logged, and a book's skip reason is logged when it is first checked |
 | `LOG_PROGRESS` | `true` | Log live progress and completions via ABS's Socket.IO feed |
 | `PRUNE_DELETED` | `true` | At the end of every cycle, forget cache and failure entries for books no longer in ABS (a few list requests; reported in the cycle summary). Books ABS only marks as missing are still listed, so they are kept |
 | `HTTP_TIMEOUT_MS` | `30000` | Timeout for each ABS API request (max `2147483647`) |

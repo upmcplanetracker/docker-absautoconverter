@@ -69,6 +69,7 @@ services:
       # EMBED_METADATA: "false"
       # DO_NOT_MERGE_M4B: "false"
       # LOG_PROGRESS: "true"
+      # LOG_SKIPS: "true"                        # list unchanged books skipped
       # PRUNE_DELETED: "true"
       # HTTP_TIMEOUT_MS: "30000"
       # SINGLE_FILE_CHECK_BUDGET: "500"

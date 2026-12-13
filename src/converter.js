@@ -149,6 +149,8 @@ class Converter {
    */
   async runCycle({ backfill = false } = {}) {
     this.cycleRunning = true;
+    /** Titles this cycle skipped on the scan cache's word */
+    this.cachedSkips = [];
     if (!backfill) this.recentFailures.clear();
     try {
       await this.runCycleSteps(backfill);
@@ -205,17 +207,34 @@ class Converter {
     const pruned = backfill || dryRun ? 0 : await this.pruneDeleted();
     const pruneText = pruned > 0 ? `pruned ${pruned} deleted book(s)` : '';
     // Books checked and skipped this cycle already logged their reasons above
+    if (!backfill) this.logCachedSkips();
     if (dryRun) {
       this.log(`Dry run: ${started} conversion(s) and ${embedsStarted} metadata embed(s) would be started; nothing was changed`);
       return;
     }
     if (started === 0 && embedsStarted === 0) {
       if (backfill) return;
-      this.log(pruneText ? `No audiobooks to convert (${pruneText})` : 'No audiobooks to convert');
+      // Earlier encodes may still be going: don't claim there is nothing to do
+      const idle = tasks.activeCount > 0
+        ? `No new conversions to start (${tasks.activeCount} already running)`
+        : 'No audiobooks to convert';
+      this.log(pruneText ? `${idle} (${pruneText})` : idle);
       return;
     }
     const embedText = this.config.embedMetadata ? `, ${embedsStarted} metadata embed(s)` : '';
     this.log(`Conversion cycle complete: ${started} conversion(s)${embedText} started${pruneText ? `, ${pruneText}` : ''}`);
+  }
+
+  /**
+   * Account for books not rechecked because nothing changed since they needed
+   * nothing: a count, plus each title with LOG_SKIPS.
+   */
+  logCachedSkips() {
+    if (this.cachedSkips.length === 0) return;
+    if (this.config.logSkips) {
+      for (const title of this.cachedSkips) this.log(`Skip (unchanged since last check): ${title}`);
+    }
+    this.log(`${this.cachedSkips.length} book(s) unchanged since they last needed nothing, not rechecked`);
   }
 
   // ---------------------------------------------------------------- libraries
@@ -823,7 +842,10 @@ class Converter {
 
         for (const item of items) {
           if (slots <= 0) break;
-          if (this.scanCache.isCurrent(SKIPPED_M4B, item.id, item.updatedAt)) continue;
+          if (this.scanCache.isCurrent(SKIPPED_M4B, item.id, item.updatedAt)) {
+            this.cachedSkips.push(item.title);
+            continue;
+          }
           if (this.isBusy(item.id, tasks)) { busy++; continue; }
           if (this.failures.isBlocked(item.id, item.metadataKey, item.title)) { blocked++; continue; }
           if (backfill && this.recentFailures.has(item.id)) continue;
@@ -890,7 +912,10 @@ class Converter {
       for await (const { items } of this.libraryPages(libraryId, 'single', log)) {
         for (const item of items) {
           if (!hasCapacity()) break;
-          if (this.scanCache.isCurrent(SINGLE_FILE, item.id, item.updatedAt)) continue;
+          if (this.scanCache.isCurrent(SINGLE_FILE, item.id, item.updatedAt)) {
+            this.cachedSkips.push(item.title);
+            continue;
+          }
           if (this.isBusy(item.id, tasks)) continue;
           if (backfill && this.recentFailures.has(item.id)) continue;
           if (this.failures.isBlocked(item.id, item.metadataKey, item.title)) {
