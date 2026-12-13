@@ -163,12 +163,19 @@ writeHeartbeat();
 const heartbeat = setInterval(writeHeartbeat, HEARTBEAT_INTERVAL_MS);
 
 const task = cron.schedule(config.cronSetting, () => runCycle('scheduled'), { name: 'abs-autoconverter', noOverlap: true });
+// ENCODE_HOURS: also run a cycle as each range opens, so the window isn't
+// wasted when no CRON_SETTING time falls inside it
+const windowTasks = config.encodeHours
+  ? config.encodeHours.openingHours().map((hour) => cron.schedule(`0 ${hour} * * *`, () => runCycle('encode hours opened'), { name: `abs-autoconverter-hours-${hour}`, noOverlap: true }))
+  : [];
 log('Scheduler started');
 
 /** Log when the next scheduled cycle runs (local time, same format as log lines). */
 function logNextRun() {
   if (shuttingDown) return;
-  const next = task.getNextRun();
+  // Earliest of the schedule and any ENCODE_HOURS opening
+  const next = [task, ...windowTasks].map((t) => t.getNextRun()).filter(Boolean)
+    .reduce((earliest, d) => (!earliest || d < earliest ? d : earliest), null);
   if (next) log(`Next run: ${formatTimestamp(next)}`);
 }
 if (config.runOnStart) runCycle('startup');
@@ -185,6 +192,7 @@ async function shutdown(signal) {
   shuttingDown = true;
   log(`${signal} received, shutting down`);
   task.stop();
+  for (const windowTask of windowTasks) windowTask.stop();
   clearInterval(heartbeat);
   if (progressFeed) progressFeed.stop();
   if (currentCycle) {

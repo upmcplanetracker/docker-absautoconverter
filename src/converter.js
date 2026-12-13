@@ -96,8 +96,10 @@ class Converter {
     this.cycleRunning = false;
     /** Books that failed since the last scheduled cycle; backfill leaves them alone */
     this.recentFailures = new Set();
-    /** Blocked single-file books → updatedAt when their skip was logged */
-    this.blockedLogged = new Map();
+    /** Books skipped for a standing reason → "<reason>@<updatedAt>" when last logged */
+    this.skipNoted = new Map();
+    /** EXCLUDE_TAG values, lower-cased */
+    this.excludeTags = new Set(config.excludeTags || []);
     this.restorePending();
   }
 
@@ -187,9 +189,18 @@ class Converter {
     const { dryRun } = this.config;
     if (!dryRun) await this.processPending(tasks);
 
+    // ENCODE_HOURS: outside them no conversion starts; embeds and outcome checks go on
+    const hours = this.config.encodeHours;
+    const inHours = !hours || hours.contains(this.now());
     // A dry run lists every candidate, not just the first few that fit
     let slots = dryRun ? Infinity : this.config.maxParallelConversions - tasks.activeCount;
-    if (!dryRun) this.log(`${backfill ? 'Backfill: active' : 'Active'} conversions: ${tasks.activeCount}, available slots: ${Math.max(slots, 0)}`);
+    if (!inHours && !dryRun) slots = 0;
+    if (!dryRun) {
+      const slotText = inHours ? `available slots: ${Math.max(slots, 0)}` : `outside ENCODE_HOURS (${hours.describe()}), not starting conversions`;
+      this.log(`${backfill ? 'Backfill: active' : 'Active'} conversions: ${tasks.activeCount}, ${slotText}`);
+    } else if (!inHours) {
+      this.log(`[dry run] Outside ENCODE_HOURS (${hours.describe()}): conversions listed below would wait for those hours`);
+    }
 
     let started = 0;
     if (slots > 0) {
@@ -217,9 +228,9 @@ class Converter {
     if (started === 0 && embedsStarted === 0) {
       if (backfill) return;
       // Earlier encodes may still be going: don't claim there is nothing to do
-      const idle = tasks.activeCount > 0
-        ? `No new conversions to start (${tasks.activeCount} already running)`
-        : 'No audiobooks to convert';
+      let idle = 'No audiobooks to convert';
+      if (!inHours) idle = `No new conversions to start (outside ENCODE_HOURS ${hours.describe()})`;
+      else if (tasks.activeCount > 0) idle = `No new conversions to start (${tasks.activeCount} already running)`;
       this.log(pruneText ? `${idle} (${pruneText})` : idle);
       return;
     }
@@ -368,7 +379,7 @@ class Converter {
   /**
    * Remove a resolved item from `pending` and count its result.
    * @param {string} itemId
-   * @param {'converted' | 'embedded' | 'failed' | 'unknown'} result
+   * @param {'converted' | 'embedded' | 'failed' | 'unknown' | 'wrongLength'} result
    * @param {{ beforeBytes?: number | null, afterBytes?: number | null }} [sizes] for conversions
    */
   recordOutcome(itemId, result, sizes = {}) {
@@ -397,7 +408,7 @@ class Converter {
   maybeFinishBatch() {
     if (this.cycleRunning || this.pending.size > 0) return false;
     const b = this.batch;
-    if (b.converted + b.embedded + b.failed + b.unknown === 0) return false;
+    if (b.converted + b.embedded + b.failed + b.unknown + b.wrongLength === 0) return false;
     const parts = [];
     if (b.converted > 0) {
       const sizeText = b.sizesComplete ? media.describeSizeChange(b.beforeBytes, b.afterBytes) : null;
@@ -405,12 +416,35 @@ class Converter {
     }
     if (b.embedded > 0) parts.push(`${b.embedded} metadata embed(s)`);
     parts.push(`${b.failed} failed`);
+    if (b.wrongLength > 0) parts.push(`${b.wrongLength} with the wrong length`);
     if (b.unknown > 0) parts.push(`${b.unknown} with unknown outcome`);
     const summary = `All work finished: ${parts.join(', ')}`;
     this.log(summary);
-    this.notify(summary, b.failed + b.unknown > 0 ? 'warning' : 'success');
+    this.notify(summary, b.failed + b.unknown + b.wrongLength > 0 ? 'warning' : 'success');
     this.batch = emptyBatch();
     return true;
+  }
+
+  /**
+   * Log a standing skip (failure limit, EXCLUDE_TAG) once per book version,
+   * not every cycle; a changed `updatedAt` or reason logs it again.
+   * @param {{ id: string, updatedAt: number | string | null }} item
+   * @param {string} reason short key, e.g. "blocked"
+   * @param {() => void} logLine writes the line
+   */
+  noteSkipOnce(item, reason, logLine) {
+    const key = `${reason}@${item.updatedAt}`;
+    if (this.skipNoted.get(item.id) === key) return;
+    this.skipNoted.set(item.id, key);
+    logLine();
+  }
+
+  /**
+   * True if the book carries an EXCLUDE_TAG tag and must be left alone.
+   * @param {{ tags?: string[] }} item
+   */
+  isExcluded(item) {
+    return this.excludeTags.size > 0 && Array.isArray(item.tags) && item.tags.some((t) => this.excludeTags.has(t));
   }
 
   /** True if the item has a running/queued task or an unresolved outcome. */
@@ -523,7 +557,11 @@ class Converter {
       return;
     }
 
-    const { succeeded, bitrateMatched } = media.evaluateEncodeOutcome(pending, files);
+    const { succeeded, bitrateMatched, lengthMatched } = media.evaluateEncodeOutcome(pending, files);
+    if (succeeded && lengthMatched === false) {
+      this.recordWrongLength(itemId, pending, files);
+      return;
+    }
     if (succeeded) {
       const after = media.summarizeAudioFiles(files);
       const before = pending.before;
@@ -548,6 +586,7 @@ class Converter {
         finishedAt: finishedAt.toISOString(),
         requestedBitrate: `${pending.requestedKbps}k`,
         bitrateMatched,
+        lengthMatched,
         before,
         after,
       });
@@ -564,6 +603,37 @@ class Converter {
       }
       this.recordOutcome(itemId, 'failed');
     }
+  }
+
+  /**
+   * ABS finished an encode but the result's length differs from the source
+   * (see media.lengthMatches). The original was overwritten in place, so the
+   * book is blocked at once: re-encoding the damaged file would only hide
+   * the loss. The `encoded` record stays, so the single-file scan doesn't
+   * pick the file up either. Logged, notified and written to the conversion log.
+   * @param {string} itemId
+   * @param {object} pending
+   * @param {Array<object>} files the item's files after the encode
+   */
+  recordWrongLength(itemId, pending, files) {
+    const before = pending.before;
+    const after = media.summarizeAudioFiles(files);
+    const length = (sec) => formatDuration(sec * 1000);
+    this.failures.block(itemId, pending.title, pending.metadataKey,
+      `[${this.libraryLabel(pending.libraryId)}] Conversion of "${pending.title}" has the wrong length: `
+      + `${length(before.durationSec)} before, ${length(after.durationSec)} after. Audiobookshelf replaced the original in place; restore it from a backup`);
+    this.writeConversionLog({
+      type: 'encode',
+      title: pending.title,
+      itemId,
+      startedAt: pending.startedAt,
+      finishedAt: this.now().toISOString(),
+      requestedBitrate: `${pending.requestedKbps}k`,
+      lengthMatched: false,
+      before,
+      after,
+    });
+    this.recordOutcome(itemId, 'wrongLength');
   }
 
   /**
@@ -876,6 +946,10 @@ class Converter {
 
         for (const item of items) {
           if (slots <= 0) break;
+          if (this.isExcluded(item)) {
+            this.noteSkipOnce(item, 'excluded', () => log(`Skipping (EXCLUDE_TAG): ${item.title}`));
+            continue;
+          }
           if (this.scanCache.isCurrent(SKIPPED_M4B, item.id, item.updatedAt)) {
             this.cachedSkips.push(item.title);
             continue;
@@ -946,6 +1020,11 @@ class Converter {
       for await (const { items } of this.libraryPages(libraryId, 'single', log)) {
         for (const item of items) {
           if (!hasCapacity()) break;
+          // Not cached: removing the tag makes the book eligible at once
+          if (this.isExcluded(item)) {
+            this.noteSkipOnce(item, 'excluded', () => log(`Single-file skip: ${item.title} — EXCLUDE_TAG`));
+            continue;
+          }
           if (this.scanCache.isCurrent(SINGLE_FILE, item.id, item.updatedAt)) {
             this.cachedSkips.push(item.title);
             continue;
@@ -956,13 +1035,10 @@ class Converter {
             // Not cached: clearing the failure entry (or raising the limit)
             // must make the book eligible again, as for multi-file books.
             // The check is in memory and costs no budget; log once per version
-            if (this.blockedLogged.get(item.id) !== item.updatedAt) {
-              log(`Single-file skip: ${item.title} — too many failed attempts`);
-              this.blockedLogged.set(item.id, item.updatedAt);
-            }
+            this.noteSkipOnce(item, 'blocked', () => log(`Single-file skip: ${item.title} — too many failed attempts`));
             continue;
           }
-          this.blockedLogged.delete(item.id);
+          this.skipNoted.delete(item.id);
 
           budget--;
           checked++;
@@ -1116,7 +1192,7 @@ function endsWithoutNewline(path) {
 
 /** Fresh per-batch outcome tally; sizesComplete turns false if any conversion lacked sizes */
 function emptyBatch() {
-  return { converted: 0, embedded: 0, failed: 0, unknown: 0, beforeBytes: 0, afterBytes: 0, sizesComplete: true };
+  return { converted: 0, embedded: 0, failed: 0, unknown: 0, wrongLength: 0, beforeBytes: 0, afterBytes: 0, sizesComplete: true };
 }
 
 /**

@@ -40,7 +40,7 @@ test('listItems maps results and builds the base64 filter', async () => {
   const { items, hasMore } = await new AbsClient({}, http).listItems('lib 1', 'multi', 2);
   assert.equal(items.length, 1);
   assert.equal(hasMore, false);
-  assert.deepEqual({ ...items[0], metadataKey: undefined }, { id: 'li_1', title: 'A', updatedAt: 5, isFile: true, metadataKey: undefined });
+  assert.deepEqual({ ...items[0], metadataKey: undefined }, { id: 'li_1', title: 'A', updatedAt: 5, isFile: true, metadataKey: undefined, tags: [] });
   assert.equal(items[0].metadataKey, metadataKey({ title: 'A' }));
   assert.equal(tracksFilter('multi'), 'tracks.bXVsdGk=');
   assert.equal(requests[0].url, 'https://abs.example.com/api/libraries/lib%201/items?limit=100&page=2&filter=tracks.bXVsdGk%3D');
@@ -134,4 +134,14 @@ test('listItemIds lists every item without a track filter or title requirement',
   assert.deepEqual(result, { ids: ['a', 'b'], hasMore: false, total: 3 });
   assert.doesNotMatch(requests[0].url, /filter=/);
   assert.match(requests[0].url, /\/api\/libraries\/lib%201\/items\?/);
+});
+
+test('listItems returns lower-cased tags; getItemDetails returns each file length', async () => {
+  const list = recordingHttp({ results: [{ id: 'a', media: { metadata: { title: 'A' }, tags: ['No-Convert ', 3, 'x'] } }, { id: 'b', media: { metadata: { title: 'B' } } }], total: 2 });
+  const { items } = await new AbsClient({}, list.http).listItems('lib', 'single', 0);
+  assert.deepEqual(items.map((i) => i.tags), [['no-convert', 'x'], []]);
+
+  const details = recordingHttp({ media: { audioFiles: [{ duration: 3600.5, metadata: {} }, { duration: 0, metadata: {} }] } });
+  const { files } = await new AbsClient({}, details.http).getItemDetails('a');
+  assert.deepEqual(files.map((f) => f.durationSec), [3600.5, null]);
 });

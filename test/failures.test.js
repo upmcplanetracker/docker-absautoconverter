@@ -83,3 +83,15 @@ test('attemptLabel is empty on a first attempt and counts retries', () => {
   tracker.clear('li1');
   assert.equal(tracker.attemptLabel('li1'), '');
 });
+
+test('block puts an item at the limit at once, notifies, and lifts on a metadata edit', () => {
+  const logs = [];
+  const blocked = [];
+  const tracker = new FailureTracker({ path: tmpFile(), maxFailures: 3, log: (m) => logs.push(m), onBlocked: (m) => blocked.push(m) });
+  tracker.block('li1', 'Book', 'k1', 'Conversion of "Book" has the wrong length');
+  assert.equal(tracker.isBlocked('li1', 'k1'), true);
+  assert.equal(tracker.entries.get('li1').count, 3);
+  assert.match(logs[0], /^WARNING: Conversion of "Book" has the wrong length — item will be skipped/);
+  assert.equal(blocked.length, 1);
+  assert.equal(tracker.isBlocked('li1', 'k2'), false);
+});

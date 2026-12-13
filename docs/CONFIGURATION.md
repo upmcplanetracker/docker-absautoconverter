@@ -7,8 +7,8 @@ Everything beyond the quick start. [Back to the README](../README.md).
 On a cron schedule (default: hourly at minute 20), each cycle:
 
 1. Reads ABS's task list (the cycle is skipped if that fails).
-2. Checks the outcome of earlier encodes and embeds, after asking ABS to rescan the book. A multi-file merge succeeded if one file is left; a single-file encode if it is now an `.m4b` at or below the requested bitrate (+10%). Failures count toward `MAX_CONVERSION_FAILURES`.
-3. Fills the `MAX_PARALLEL_CONVERSIONS` slots not used by encodes already running in ABS: multi-file books first, then optionally re-encodes, converts or embeds metadata in single-file books.
+2. Checks the outcome of earlier encodes and embeds, after asking ABS to rescan the book. A multi-file merge succeeded if one file is left; a single-file encode if it is now an `.m4b` at or below the requested bitrate (+10%). Either way the result must be as long as the source (see [Length check](#length-check)). Failures count toward `MAX_CONVERSION_FAILURES`.
+3. Fills the `MAX_PARALLEL_CONVERSIONS` slots not used by encodes already running in ABS: multi-file books first, then optionally re-encodes, converts or embeds metadata in single-file books. Books with an `EXCLUDE_TAG` tag are left alone, and with `ENCODE_HOURS` no conversion starts outside those hours.
 
 Only one cycle runs at a time. Encodes run inside ABS, so stopping the container never interrupts one. With `LOG_PROGRESS`, a finished encode or embed is checked as soon as ABS reports it, not at the next cycle.
 
@@ -16,9 +16,31 @@ Only one cycle runs at a time. Encodes run inside ABS, so stopping the container
 
 With `DRY_RUN=true`, a cycle runs at startup (and on schedule) and logs every conversion and metadata embed it would start, ignoring the slot and embed limits. Nothing is converted, embedded, rescanned or pruned, and the state files aren't saved. `SINGLE_FILE_CHECK_BUDGET` still applies, and `BACKFILL_SLOTS` is off. Remove the setting and restart to convert for real.
 
+## Length check
+
+ABS writes the new `.m4b` over the original in place. Before each encode the converter records the book's total length (from ABS's per-file durations); afterwards the result must be within 1% or 30 seconds of it, whichever is larger. A result outside that is **not** counted as converted:
+
+- A `WARNING` with both lengths is logged and sent as a notification, and the conversion log entry has `"lengthMatched": false`.
+- The book is blocked at once (no retries): re-encoding the damaged file would only hide the loss. Restore the original from a backup, then edit the book's metadata in ABS to lift the block.
+- The batch summary counts it as "with the wrong length".
+
+If ABS doesn't report a length for every file, the check is skipped for that book.
+
+## Excluding books
+
+`EXCLUDE_TAG=no-convert` (or several, comma-separated, any case) makes the converter leave every book with that tag in ABS alone: no conversion and no metadata embed. Add the tag in the book's details in ABS. The skip is logged once per book; removing the tag makes the book eligible on the next cycle. An encode or embed already running is still checked when it finishes.
+
+## Encode hours
+
+`ENCODE_HOURS` limits the local hours (`TZ`) in which new conversions start, e.g. `1-7` for 01:00 to 06:59, or `22-6,12-14`. A range may wrap past midnight; the end hour is not included. Unset (the default), conversions start at any hour.
+
+- Outside the hours no conversion starts, from the schedule or from `BACKFILL_SLOTS`. Encodes already running in ABS finish; metadata embeds (seconds each) and outcome checks continue.
+- A cycle also runs as each range opens, so the hours are used even if no `CRON_SETTING` time falls inside them.
+- A dry run still lists everything and says when it is outside the hours.
+
 ## Notifications
 
-Needs an [Apprise API](https://github.com/caronc/apprise-api) server the container can reach. Sent: the "All work finished" summary, and each book that reaches `MAX_CONVERSION_FAILURES`. Nothing is sent in a dry run, and a failed send only logs a warning.
+Needs an [Apprise API](https://github.com/caronc/apprise-api) server the container can reach. Sent: the "All work finished" summary, each book that reaches `MAX_CONVERSION_FAILURES`, and each conversion that fails the [length check](#length-check). Nothing is sent in a dry run, and a failed send only logs a warning.
 
 - Targets in the request: `APPRISE_URL=http://apprise:8000/notify` plus `APPRISE_URLS` (or `APPRISE_URLS_FILE`, for a secret).
 - Config stored on the server: `APPRISE_URL=http://apprise:8000/notify/<key>`.
@@ -82,6 +104,8 @@ The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_
 | `CONVERT_NON_M4B` | `false` | Convert single-file books that aren't `.m4b` |
 | `EMBED_METADATA` | `false` | Embed ABS metadata into single-file books whose tags differ |
 | `DO_NOT_MERGE_M4B` | `false` | Skip multi-file books that contain an `.m4b` part |
+| `EXCLUDE_TAG` | — | ABS tag(s), comma-separated, any case: books with one are never converted or embedded. See [Excluding books](#excluding-books) |
+| `ENCODE_HOURS` | — (any hour) | Local hours in which new conversions may start, e.g. `1-7` or `22-6,12-14`. See [Encode hours](#encode-hours) |
 | `LOG_SKIPS` | `false` | Each scheduled cycle, also list the titles not rechecked because they are unchanged. The count is always logged; it covers the books the cycle reached, so it is lower when the slots or `SINGLE_FILE_CHECK_BUDGET` run out first. A book's skip reason is logged when it is first checked; books at the failure limit are not counted (see [Failures](#failures)) |
 | `LOG_PROGRESS` | `true` | Log live progress and completions via ABS's Socket.IO feed |
 | `PRUNE_DELETED` | `true` | At the end of every cycle, forget cache and failure entries for books no longer in ABS (a few list requests; reported in the cycle summary). Books ABS only marks as missing are still listed, so they are kept. Skipped for that cycle when a listing fails, comes back empty, or the library changes while it is listed. Removing a library from `LIBRARY_ID` also forgets its books |
@@ -96,7 +120,7 @@ Every boolean setting accepts `true/1/yes/on` and `false/0/no/off`, in any case 
 
 ## Failures
 
-A book is skipped after `MAX_CONVERSION_FAILURES` failed attempts (no single `.m4b` afterwards, or a 4xx from ABS). Network errors, 5xx responses and ABS's "already processing" answer don't count. **To retry a skipped book, fix its metadata in ABS**: the count resets automatically. Or stop the container, delete the book's entry from `failures.json` (or raise `MAX_CONVERSION_FAILURES`) and start it again; a running container rewrites the file from memory, so editing it live has no effect.
+A book is skipped after `MAX_CONVERSION_FAILURES` failed attempts (no single `.m4b` afterwards, or a 4xx from ABS), or at once when a conversion fails the [length check](#length-check). Network errors, 5xx responses and ABS's "already processing" answer don't count. **To retry a skipped book, fix its metadata in ABS**: the count resets automatically. Or stop the container, delete the book's entry from `failures.json` (or raise `MAX_CONVERSION_FAILURES`) and start it again; a running container rewrites the file from memory, so editing it live has no effect.
 
 With `SCAN_CACHE_PATH` set, every encode and embed is saved before it is requested, so a restart or crash at any point still checks its outcome instead of starting it again. A start request that gets no answer (timeout, 502-504) is checked the same way; if nothing changed, the book is retried without counting a failure, unless ABS's live feed reported the task, which proves it ran. A live-feed event is matched to the kind of work pending (encode or embed), so another task on the same book can't end an encode early. While ABS is unreachable, outcome checks wait rather than give up.
 
@@ -110,6 +134,14 @@ All work finished: 1 converted (548.2 MB -> 182.0 MB, 366.2 MB (67%) smaller), 0
 ```
 
 Multi-file books show the combined size of all parts on the start line, e.g. `Starting conversion: Book (12 files, 412.3 MB, source 128k -> m4b @ 64k)`. A total is only shown when Audiobookshelf reports a size for every file; otherwise the line says `size unknown` and the completion line leaves sizes out. With `DO_NOT_MERGE_M4B=true`, skipped books log the same file count and total: `Skipping (contains an m4b file): Book (4 files, 380.2 MB)`.
+
+Other lines you may see:
+
+```
+Active conversions: 0, outside ENCODE_HOURS (01:00-07:00), not starting conversions
+[Audiobooks ed02e785] Skipping (EXCLUDE_TAG): Dracula
+WARNING: [Audiobooks ed02e785] Conversion of "Dracula" has the wrong length: 15h 25m before, 2h 10m after. Audiobookshelf replaced the original in place; restore it from a backup — item will be skipped until its metadata is edited in Audiobookshelf
+```
 
 ## Housekeeping
 

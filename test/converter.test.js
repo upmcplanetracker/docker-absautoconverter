@@ -1188,3 +1188,100 @@ test('prune is skipped when the library changes while it is being listed', async
   await converter.runCycle();
   assert.equal(converter.scanCache.get(ENCODED, 'live'), undefined);
 });
+
+// ------------------------------------------------ length check, EXCLUDE_TAG, ENCODE_HOURS
+
+const { EncodeHours } = require('../src/encode-hours');
+
+/** Two 30-minute mp3 parts: one hour in total */
+const timedParts = () => ({
+  updatedAt: 1, metadata: {}, files: [1, 2].map((n) => ({ path: `/lib/x/${n}.mp3`, codec: 'mp3', bitrateKbps: 128, durationSec: 1800, sizeBytes: 30 * MB, metaTags: {} })),
+});
+const mergedM4b = (durationSec) => ({ updatedAt: 2, metadata: {}, files: [{ path: '/lib/x/a.m4b', codec: 'aac', bitrateKbps: 64, durationSec, sizeBytes: 28 * MB, metaTags: {} }] });
+
+test('an encode of the wrong length is blocked, logged and never counted as converted', async () => {
+  const logPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'abs-conv-')), 'conversions.log');
+  const { converter, client, failures, logs } = setup({ multi: [item('a')], details: { a: timedParts() } }, { conversionLogPath: logPath });
+  await converter.runCycle();
+  assert.equal(converter.pending.get('a').before.durationSec, 3600);
+
+  client.getItemDetails = async () => mergedM4b(1200); // ABS replaced an hour-long book with 20 minutes
+  await converter.handleTaskFinished('a', { action: 'encode-m4b' });
+  const text = logs.join('\n');
+  assert.match(text, /WARNING: \[Audiobooks lib\] Conversion of "Book a" has the wrong length: 1h 0m before, 20m 0s after\. .*restore it from a backup — item will be skipped/);
+  assert.doesNotMatch(text, /Conversion completed/);
+  assert.match(text, /All work finished: 0 failed, 1 with the wrong length/);
+  assert.equal(failures.isBlocked('a', 'k-a'), true);
+  assert.equal(converter.scanCache.get(ENCODED, 'a'), 64); // kept: the single-file scan must not re-encode the damaged file
+  const entry = JSON.parse(fs.readFileSync(logPath, 'utf8').trim());
+  assert.equal(entry.lengthMatched, false);
+  assert.equal(entry.before.durationSec, 3600);
+  assert.equal(entry.after.durationSec, 1200);
+
+  // Never started again, even as the single m4b it now is
+  client.listItems = async (libraryId, kind) => ({ items: kind === 'single' ? [item('a')] : [], hasMore: false });
+  await converter.runCycle();
+  assert.equal(client.calls.encode.length, 1);
+});
+
+test('an encode within the length tolerance completes as usual', async () => {
+  const { converter, client, failures, logs } = setup({ multi: [item('a')], details: { a: timedParts() } });
+  await converter.runCycle();
+  client.getItemDetails = async () => mergedM4b(3598);
+  await converter.handleTaskFinished('a', { action: 'encode-m4b' });
+  assert.match(logs.join('\n'), /Conversion completed: Book a/);
+  assert.equal(failures.entries.has('a'), false);
+});
+
+const tagged = (id, tags, updatedAt = 1) => ({ ...item(id), tags, updatedAt });
+
+test('EXCLUDE_TAG leaves tagged books alone, logs it once, and lets go when the tag is removed', async () => {
+  const { converter, client, logs } = setup(
+    { multi: [tagged('m', ['no-convert'])], single: [tagged('s', ['no-convert'])], details: { m: mp3s(2), s: untaggedM4b() } },
+    { excludeTags: ['no-convert'], embedMetadata: true },
+  );
+  await converter.runCycle();
+  await converter.runCycle();
+  assert.deepEqual(client.calls.encode, []);
+  assert.deepEqual(client.calls.embed, []);
+  const text = logs.join('\n');
+  assert.equal(text.match(/Skipping \(EXCLUDE_TAG\): Book m/g).length, 1);
+  assert.equal(text.match(/Single-file skip: Book s — EXCLUDE_TAG/g).length, 1);
+  assert.equal(converter.scanCache.get(SINGLE_FILE, 's'), undefined); // not cached
+
+  // Removing the tag in ABS bumps updatedAt; both books are handled on the next cycle
+  client.listItems = async (libraryId, kind) => ({ items: [kind === 'multi' ? tagged('m', [], 2) : tagged('s', [], 2)], hasMore: false });
+  await converter.runCycle();
+  assert.deepEqual(client.calls.encode.map((c) => c.id), ['m']);
+  assert.deepEqual(client.calls.embed, ['s']);
+});
+
+test('ENCODE_HOURS: outside them no conversion starts, but embeds still do', async () => {
+  const clock = fakeClock(); // 12:00 local
+  const { converter, client, logs } = setup(
+    { multi: [item('m')], single: [item('s')], details: { m: mp3s(2), s: untaggedM4b() } },
+    { encodeHours: EncodeHours.parse('1-7'), embedMetadata: true },
+    null,
+    clock.now,
+  );
+  await converter.runCycle();
+  assert.deepEqual(client.calls.encode, []);
+  assert.deepEqual(client.calls.embed, ['s']);
+  assert.match(logs.join('\n'), /Active conversions: 0, outside ENCODE_HOURS \(01:00-07:00\), not starting conversions/);
+
+  clock.advance(14 * 3600); // 02:00 next day
+  await converter.runCycle();
+  assert.deepEqual(client.calls.encode.map((c) => c.id), ['m']);
+});
+
+test('ENCODE_HOURS: idle message says why; a dry run notes the hours but still lists', async () => {
+  const idle = setup({}, { encodeHours: EncodeHours.parse('1-7') }, null, fakeClock().now);
+  await idle.converter.runCycle();
+  assert.ok(idle.logs.includes('No new conversions to start (outside ENCODE_HOURS 01:00-07:00)'));
+
+  const dry = setup({ multi: [item('m')], details: { m: mp3s(2) } }, { encodeHours: EncodeHours.parse('1-7'), dryRun: true }, null, fakeClock().now);
+  await dry.converter.runCycle();
+  const text = dry.logs.join('\n');
+  assert.match(text, /\[dry run\] Outside ENCODE_HOURS \(01:00-07:00\)/);
+  assert.match(text, /\[dry run\] Would start conversion: Book m/);
+});

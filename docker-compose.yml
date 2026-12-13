@@ -69,6 +69,8 @@ services:
       # CONVERT_NON_M4B: "false"
       # EMBED_METADATA: "false"
       # DO_NOT_MERGE_M4B: "false"
+      # EXCLUDE_TAG: "no-convert"               # ABS tag(s): leave these books alone
+      # ENCODE_HOURS: "1-7"                     # only start conversions 01:00-06:59 (unset = any hour)
       # LOG_PROGRESS: "true"
       # LOG_SKIPS: "true"                        # list unchanged books skipped
       # PRUNE_DELETED: "true"

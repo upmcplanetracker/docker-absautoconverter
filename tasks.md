@@ -195,3 +195,13 @@
 - [x] Rebased onto `main` after #25 (`LOG_SKIPS`); E also stops blocked books being counted as unchanged skips; `LOG_SKIPS` docs row says the count is partial
 - [x] Verify: lint, 169 tests (10 new fail on `main`), repro script, startup smoke test
 - [x] Branch, push, open PR
+
+## Length check, exclude tag, encode hours (Dec 2026)
+
+- [x] Length: `durationSec` in client/media, `lengthMatched` in outcome, block + warn + notify + log, batch count + tests
+- [x] `FailureTracker.block` + test
+- [x] `EXCLUDE_TAG`: config, `tags` on list items, skip in both scans, shared once-per-version skip line + tests
+- [x] `ENCODE_HOURS`: `src/encode-hours.js` + tests, config, converter gating, cron at window open + tests
+- [x] Docs: CONFIGURATION.md, Compose, Quadlet; env cross-check
+- [x] Verify: lint, 186 tests, smoke test (bad ENCODE_HOURS exits 1; Next run picks the window opening)
+- [x] Branch, push, open PR

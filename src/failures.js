@@ -105,6 +105,25 @@ class FailureTracker {
   }
 
   /**
+   * Put an item at the failure limit at once, for a result that retrying
+   * would make worse (e.g. an encode that replaced the book with a shorter
+   * file). Like other blocks, it lifts when the item's metadata is edited.
+   * @param {string} itemId
+   * @param {string} title
+   * @param {string | null} metadataKey
+   * @param {string} reason full sentence for the log and notification
+   */
+  block(itemId, title, metadataKey, reason) {
+    const previous = this.entries.get(itemId);
+    const count = Math.max(this.maxFailures, previous ? previous.count : 0);
+    this.entries.set(itemId, { title, count, metadataKey: metadataKey || (previous && previous.metadataKey) || null });
+    const message = `${reason} — item will be skipped until its metadata is edited in Audiobookshelf`;
+    this.log(`WARNING: ${message}`);
+    this.onBlocked(message);
+    this.save();
+  }
+
+  /**
    * Log label for a retry, e.g. " (Try 2/3)" after one failure; empty for a
    * first attempt, so the usual case stays quiet.
    * @param {string} itemId
