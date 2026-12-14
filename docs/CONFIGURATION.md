@@ -12,6 +12,8 @@ On a cron schedule (default: hourly at minute 20), each cycle:
 
 Only one cycle runs at a time. Encodes run inside ABS, so stopping the container never interrupts one. With `LOG_PROGRESS`, a finished encode or embed is checked as soon as ABS reports it, not at the next cycle.
 
+After an hour with no log output, a heartbeat line shows that the container is alive: whether it is idle or how long the current cycle has run, and the next scheduled check with the time left until it (see [Example log](#example-log)).
+
 ## Dry run
 
 With `DRY_RUN=true`, a cycle runs at startup (and on schedule) and logs every conversion and metadata embed it would start, ignoring the slot and embed limits. Nothing is converted, embedded, rescanned or pruned, and the state files aren't saved. `SINGLE_FILE_CHECK_BUDGET` still applies, and `BACKFILL_SLOTS` is off. Remove the setting and restart to convert for real.
@@ -151,6 +153,7 @@ Other lines you may see:
 Active conversions: 0, outside ENCODE_HOURS (01:00-07:00), not starting conversions
 [Audiobooks ed02e785] Skipping (EXCLUDE_TAG): Dracula
 [Audiobooks ed02e785] Skipping: Dracula — new book, held until 18:45 (NEW_BOOK_HOLD_MINUTES)
+[2026-12-14 19:21:00] Heartbeat: idle. Next check: 2026-12-15 00:20:00 (in 4h 59m)
 WARNING: [Audiobooks ed02e785] Conversion of "Dracula" has the wrong length: 15h 25m before, 2h 10m after. Audiobookshelf replaced the original in place; restore it from a backup — item will be skipped until its metadata is edited in Audiobookshelf
 ```
 

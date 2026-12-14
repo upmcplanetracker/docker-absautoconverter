@@ -39,12 +39,34 @@ function formatDuration(ms) {
   return `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`;
 }
 
+/** performance.now() of the last line written; monotonic, so clock steps don't count */
+let lastLogAt = performance.now();
+
 /**
  * Write a line to stdout prefixed with a local-time timestamp.
  * @param {string} message
  */
 function log(message) {
+  lastLogAt = performance.now();
   console.log(`[${formatTimestamp(new Date())}] ${message}`);
+}
+
+/** Milliseconds since log() last wrote a line (or since startup). */
+function msSinceLastLog() {
+  return performance.now() - lastLogAt;
+}
+
+/**
+ * Line logged when the log has been quiet for a while. log() adds the date/time.
+ * @param {{ now: Date, next: Date | null, runningMs: number | null }} state
+ *   `next` is the next scheduled check; `runningMs` is how long the current
+ *   cycle has been running, or null when idle
+ * @returns {string}
+ */
+function heartbeatMessage({ now, next, runningMs }) {
+  const activity = runningMs === null ? 'idle' : `cycle running for ${formatDuration(runningMs)}`;
+  const upcoming = next ? ` Next check: ${formatTimestamp(next)} (in ${formatDuration(next - now)})` : '';
+  return `Heartbeat: ${activity}.${upcoming}`;
 }
 
 const MAX_BODY_CHARS = 200;
@@ -150,6 +172,6 @@ function isTransient(error) {
 }
 
 module.exports = {
-  log, formatTimestamp, formatClock, formatDuration, describeError,
+  log, msSinceLastLog, heartbeatMessage, formatTimestamp, formatClock, formatDuration, describeError,
   isClientError, wasRefused, isAlreadyRunning, isNotFound, isTransient,
 };

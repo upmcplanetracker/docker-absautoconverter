@@ -207,3 +207,8 @@
 - [x] Branch, push, open PR
 - [x] `NEW_BOOK_HOLD_MINUTES`: config, `addedAt` on list items, hold in both scans, cycle when the hold ends + tests
 - [x] Docs, Compose, Quadlet; env cross-check; lint, 190 tests, mock-ABS smoke test (held at startup, converted when the hold ended); push to #27
+
+## Log heartbeat (Dec 2026)
+
+- [x] Quiet-log heartbeat with next check and time until it + tests
+- [x] Docs; lint, 192 tests, shortened-interval smoke test

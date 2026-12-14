@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { formatTimestamp, formatClock, formatDuration, wasRefused, isAlreadyRunning, isNotFound, isTransient } = require('../src/log');
+const { formatTimestamp, formatClock, formatDuration, log, msSinceLastLog, heartbeatMessage, wasRefused, isAlreadyRunning, isNotFound, isTransient } = require('../src/log');
 
 test('formatDuration', () => {
   assert.equal(formatDuration(0), '0s');
@@ -18,6 +18,24 @@ test('formatTimestamp and formatClock use local time; the clock adds the date on
   assert.equal(formatTimestamp(noon), '2026-12-01 12:04:09');
   assert.equal(formatClock(noon, noon), '12:04');
   assert.equal(formatClock(new Date(2026, 11, 2, 0, 15), noon), '2026-12-02 00:15');
+});
+
+test('heartbeatMessage shows activity, next check and time until it', () => {
+  const now = new Date(2026, 11, 14, 19, 0, 0);
+  const next = new Date(2026, 11, 15, 0, 20, 0);
+  assert.equal(heartbeatMessage({ now, next, runningMs: null }), 'Heartbeat: idle. Next check: 2026-12-15 00:20:00 (in 5h 20m)');
+  assert.equal(heartbeatMessage({ now, next: null, runningMs: 80 * 60_000 }), 'Heartbeat: cycle running for 1h 20m.');
+});
+
+test('log() restarts the quiet period', (t) => {
+  let clock = performance.now();
+  t.mock.method(performance, 'now', () => clock);
+  t.mock.method(console, 'log', () => {});
+  log('a');
+  clock += 3_600_000;
+  assert.equal(msSinceLastLog(), 3_600_000);
+  log('b');
+  assert.equal(msSinceLastLog(), 0);
 });
 
 const http = (status, data = '') => ({ response: { status, data } });
