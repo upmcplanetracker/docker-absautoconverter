@@ -8,11 +8,13 @@ const { ScanCache, scanFingerprint } = require('./src/scan-cache');
 const { ProgressFeed } = require('./src/progress-feed');
 const { Converter } = require('./src/converter');
 const { createNotifier } = require('./src/notify');
-const { log, formatTimestamp, describeError } = require('./src/log');
+const { log, msSinceLastLog, heartbeatMessage, formatTimestamp, describeError } = require('./src/log');
 const { saveJsonAtomic, assertWritable, PersistError } = require('./src/persist');
 
 const HEARTBEAT_INTERVAL_MS = 30 * 1000;
 const SHUTDOWN_GRACE_MS = 20 * 1000;
+/** A heartbeat line is logged after this long with no other log output */
+const QUIET_LOG_MS = 60 * 60 * 1000;
 /** runCycle() reason for the NEW_BOOK_HOLD_MINUTES timer */
 const HOLD_ENDED = 'hold ended';
 
@@ -198,7 +200,10 @@ function writeHeartbeat() {
 }
 
 writeHeartbeat();
-const heartbeat = setInterval(writeHeartbeat, HEARTBEAT_INTERVAL_MS);
+const heartbeat = setInterval(() => {
+  writeHeartbeat();
+  logQuietHeartbeat();
+}, HEARTBEAT_INTERVAL_MS);
 
 const task = cron.schedule(config.cronSetting, () => runCycle('scheduled'), { name: 'abs-autoconverter', noOverlap: true });
 // ENCODE_HOURS: also run a cycle as each range opens, so the window isn't
@@ -208,13 +213,27 @@ const windowTasks = config.encodeHours
   : [];
 log('Scheduler started');
 
+/**
+ * Earliest of the schedule, any ENCODE_HOURS opening and a hold ending.
+ * @returns {Date | null}
+ */
+function nextRunAt() {
+  return [...[task, ...windowTasks].map((t) => t.getNextRun()), holdTimerAt ? new Date(holdTimerAt + 1000) : null].filter(Boolean)
+    .reduce((earliest, d) => (!earliest || d < earliest ? d : earliest), null);
+}
+
 /** Log when the next scheduled cycle runs (local time, same format as log lines). */
 function logNextRun() {
   if (shuttingDown) return;
-  // Earliest of the schedule, any ENCODE_HOURS opening and a hold ending
-  const next = [...[task, ...windowTasks].map((t) => t.getNextRun()), holdTimerAt ? new Date(holdTimerAt + 1000) : null].filter(Boolean)
-    .reduce((earliest, d) => (!earliest || d < earliest ? d : earliest), null);
+  const next = nextRunAt();
   if (next) log(`Next run: ${formatTimestamp(next)}`);
+}
+
+/** Show the container is alive when nothing has been logged for QUIET_LOG_MS. */
+function logQuietHeartbeat() {
+  if (shuttingDown || msSinceLastLog() < QUIET_LOG_MS) return;
+  const runningMs = cycleStartedMono === null ? null : monotonicMs() - cycleStartedMono;
+  log(heartbeatMessage({ now: new Date(), next: nextRunAt(), runningMs }));
 }
 if (config.runOnStart) runCycle('startup');
 

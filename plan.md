@@ -464,3 +464,13 @@ before anyone has time to tag it `EXCLUDE_TAG` (or fix its metadata).
 | `Converter` | Both scans skip a book whose `addedAt` + hold is still ahead: no conversion, no embed, no request. Checked after `EXCLUDE_TAG`, so a tag added during the hold wins. Not cached; logged once per book version with the time the hold ends. Unknown `addedAt` = not held. Earliest hold end of the cycle kept as `nextHoldEnd` |
 | `index.js` | A one-shot timer runs a cycle when the earliest hold ends (only moved earlier, never cleared by a cycle that didn't reach the held books), so a 6-hourly `CRON_SETTING` doesn't add hours to the hold. A timer firing during a cycle runs once that cycle ends. `Next run` includes it |
 | State | None: the hold is computed from ABS's own timestamp, so restarts don't reset it |
+
+## Log heartbeat (Dec 2026)
+
+**Problem.** With a sparse `CRON_SETTING` the log is silent for hours, so it
+looks the same as a hung container.
+
+| Piece | Change |
+|-------|--------|
+| `src/log.js` | `log()` records when it last wrote (monotonic); `msSinceLastLog()`; `heartbeatMessage()` |
+| `index.js` | The existing 30 s timer logs a heartbeat after 1 h of silence: idle or cycle run time, next check and time until it. `nextRunAt()` shared with `Next run` |
