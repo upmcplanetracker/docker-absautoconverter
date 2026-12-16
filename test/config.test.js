@@ -188,3 +188,10 @@ test('NEW_BOOK_HOLD_MINUTES: default 0 (off), 0-10080', () => {
     assert.throws(() => loadConfig({ ...base, NEW_BOOK_HOLD_MINUTES: bad }), /NEW_BOOK_HOLD_MINUTES must be an integer between 0 and 10080/);
   }
 });
+
+test('LOG_HEARTBEAT_MINUTES: default 60, 0 = off, non-integers are config errors', () => {
+  assert.strictEqual(loadConfig(base).config.logHeartbeatMinutes, 60);
+  assert.strictEqual(loadConfig({ ...base, LOG_HEARTBEAT_MINUTES: '0' }).config.logHeartbeatMinutes, 0);
+  assert.strictEqual(loadConfig({ ...base, LOG_HEARTBEAT_MINUTES: '15' }).config.logHeartbeatMinutes, 15);
+  assert.throws(() => loadConfig({ ...base, LOG_HEARTBEAT_MINUTES: '1h' }), ConfigError);
+});

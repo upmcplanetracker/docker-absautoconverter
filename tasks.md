@@ -212,3 +212,7 @@
 
 - [x] Quiet-log heartbeat with next check and time until it + tests
 - [x] Docs; lint, 192 tests, shortened-interval smoke test
+
+## Configurable log heartbeat (Dec 2026)
+
+- [x] Env var, tests, docs

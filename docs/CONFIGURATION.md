@@ -12,7 +12,7 @@ On a cron schedule (default: hourly at minute 20), each cycle:
 
 Only one cycle runs at a time. Encodes run inside ABS, so stopping the container never interrupts one. With `LOG_PROGRESS`, a finished encode or embed is checked as soon as ABS reports it, not at the next cycle.
 
-After an hour with no log output, a heartbeat line shows that the container is alive: whether it is idle or how long the current cycle has run, and the next scheduled check with the time left until it (see [Example log](#example-log)).
+After `LOG_HEARTBEAT_MINUTES` (default 60, `0` = off) with no log output, a heartbeat line shows that the container is alive: whether it is idle or how long the current cycle has run, and the next scheduled check with the time left until it (see [Example log](#example-log)).
 
 ## Dry run
 
@@ -119,6 +119,7 @@ The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_
 | `NEW_BOOK_HOLD_MINUTES` | `0` | Leave a book alone for this many minutes after ABS added it, e.g. to tag it first. See [Holding new books](#holding-new-books) |
 | `ENCODE_HOURS` | — (any hour) | Local hours in which new conversions may start, e.g. `1-7` or `22-6,12-14`. See [Encode hours](#encode-hours) |
 | `LOG_SKIPS` | `false` | Each scheduled cycle, also list the titles not rechecked because they are unchanged. The count is always logged; it covers the books the cycle reached, so it is lower when the slots or `SINGLE_FILE_CHECK_BUDGET` run out first. A book's skip reason is logged when it is first checked; books at the failure limit are not counted (see [Failures](#failures)) |
+| `LOG_HEARTBEAT_MINUTES` | `60` | Minutes without log output before a `Heartbeat:` line. `0` turns it off |
 | `LOG_PROGRESS` | `true` | Log live progress and completions via ABS's Socket.IO feed |
 | `PRUNE_DELETED` | `true` | At the end of every cycle, forget cache and failure entries for books no longer in ABS (a few list requests; reported in the cycle summary). Books ABS only marks as missing are still listed, so they are kept. Skipped for that cycle when a listing fails, comes back empty, or the library changes while it is listed. Removing a library from `LIBRARY_ID` also forgets its books |
 | `HTTP_TIMEOUT_MS` | `30000` | Timeout for each ABS API request (max `2147483647`) |

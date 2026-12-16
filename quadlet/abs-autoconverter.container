@@ -101,6 +101,8 @@ Environment=CONVERSION_LOG_PATH=/data/conversions.log
 # Environment=PRUNE_DELETED=true
 # Environment=HTTP_TIMEOUT_MS=30000
 # Environment=SINGLE_FILE_CHECK_BUDGET=500
+# Minutes of log silence before a heartbeat line (0 = off)
+# Environment=LOG_HEARTBEAT_MINUTES=60
 # Environment=MAX_PENDING_EMBEDS=10
 # Environment=HEALTH_MAX_CYCLE_MINUTES=180
 # Environment=HEALTH_FILE=/tmp/abs-autoconverter-health.json

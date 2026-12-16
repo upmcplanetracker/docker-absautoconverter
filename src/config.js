@@ -190,6 +190,7 @@ function loadConfig(env, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) 
     maxPendingEmbeds: int('MAX_PENDING_EMBEDS', 10, 1),
     healthMaxCycleMinutes: int('HEALTH_MAX_CYCLE_MINUTES', 180, 1),
     healthFile: path('HEALTH_FILE') || '/tmp/abs-autoconverter-health.json',
+    logHeartbeatMinutes: int('LOG_HEARTBEAT_MINUTES', 60, 0, Math.floor(MAX_TIMER_MS / 60000)),
     encodeHours,
     excludeTags,
     // 10080 = a week; keeps the hold-end timer well under Node's 2^31-1 ms limit
@@ -261,6 +262,7 @@ function describeConfig(config) {
     `CONVERT_SINGLE_FILES: ${onOff(config.convertSingleFiles)}, CONVERT_NON_M4B: ${onOff(config.convertNonM4b)}, EMBED_METADATA: ${onOff(config.embedMetadata)}, DO_NOT_MERGE_M4B: ${onOff(config.doNotMergeM4b)}`,
     `HTTP_TIMEOUT_MS: ${config.httpTimeoutMs}`,
     `LOG_SKIPS: ${onOff(config.logSkips)}`,
+    `LOG_HEARTBEAT_MINUTES: ${config.logHeartbeatMinutes > 0 ? config.logHeartbeatMinutes : '0 (off)'}`,
     `ENCODE_HOURS: ${config.encodeHours ? `${config.encodeHours.describe()} (new conversions only start in these hours)` : 'not set (any hour)'}`,
     `NEW_BOOK_HOLD_MINUTES: ${config.newBookHoldMinutes > 0 ? `${config.newBookHoldMinutes} (new books are left alone this long after being added)` : '0 (off)'}`,
     `EXCLUDE_TAG: ${config.excludeTags.length > 0 ? `${config.excludeTags.join(', ')} (books with these tags are left alone)` : 'not set'}`,
