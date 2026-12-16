@@ -77,6 +77,7 @@ services:
       # PRUNE_DELETED: "true"
       # HTTP_TIMEOUT_MS: "30000"
       # SINGLE_FILE_CHECK_BUDGET: "500"
+      # LOG_HEARTBEAT_MINUTES: "60"             # heartbeat line after this much log silence (0 = off)
       # MAX_PENDING_EMBEDS: "10"
       # HEALTH_MAX_CYCLE_MINUTES: "180"
       # HEALTH_FILE: "/tmp/abs-autoconverter-health.json"

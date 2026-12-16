@@ -474,3 +474,7 @@ looks the same as a hung container.
 |-------|--------|
 | `src/log.js` | `log()` records when it last wrote (monotonic); `msSinceLastLog()`; `heartbeatMessage()` |
 | `index.js` | The existing 30 s timer logs a heartbeat after 1 h of silence: idle or cycle run time, next check and time until it. `nextRunAt()` shared with `Next run` |
+
+## Configurable log heartbeat (Dec 2026)
+
+`LOG_HEARTBEAT_MINUTES` (default 60, 0 = off) replaces the fixed 1 h quiet period. Non-integers stop startup.

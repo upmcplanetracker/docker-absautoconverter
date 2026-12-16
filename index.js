@@ -13,8 +13,6 @@ const { saveJsonAtomic, assertWritable, PersistError } = require('./src/persist'
 
 const HEARTBEAT_INTERVAL_MS = 30 * 1000;
 const SHUTDOWN_GRACE_MS = 20 * 1000;
-/** A heartbeat line is logged after this long with no other log output */
-const QUIET_LOG_MS = 60 * 60 * 1000;
 /** runCycle() reason for the NEW_BOOK_HOLD_MINUTES timer */
 const HOLD_ENDED = 'hold ended';
 
@@ -229,9 +227,10 @@ function logNextRun() {
   if (next) log(`Next run: ${formatTimestamp(next)}`);
 }
 
-/** Show the container is alive when nothing has been logged for QUIET_LOG_MS. */
+/** Show the container is alive after LOG_HEARTBEAT_MINUTES without log output (0 = off). */
 function logQuietHeartbeat() {
-  if (shuttingDown || msSinceLastLog() < QUIET_LOG_MS) return;
+  const quietMs = config.logHeartbeatMinutes * 60 * 1000;
+  if (shuttingDown || quietMs === 0 || msSinceLastLog() < quietMs) return;
   const runningMs = cycleStartedMono === null ? null : monotonicMs() - cycleStartedMono;
   log(heartbeatMessage({ now: new Date(), next: nextRunAt(), runningMs }));
 }
