@@ -8,6 +8,9 @@ LABEL org.opencontainers.image.title="abs-autoconverter" \
 ENV NODE_ENV=production
 WORKDIR /app
 
+# Pull the fixed busybox (CVE-2026-124747) ahead of the base image's rebuild.
+RUN apk upgrade --no-cache
+
 # Install production dependencies, then remove the package managers: nothing
 # runs them at runtime, and they are the usual source of image-scanner
 # findings. `rm -f`/`-rf` so a base image without one of them still builds.
