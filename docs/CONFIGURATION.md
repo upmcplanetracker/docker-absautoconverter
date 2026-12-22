@@ -7,10 +7,10 @@ Everything beyond the quick start. [Back to the README](../README.md).
 On a cron schedule (default: hourly at minute 20), each cycle:
 
 1. Reads ABS's task list (the cycle is skipped if that fails).
-2. Checks the outcome of earlier encodes and embeds, after asking ABS to rescan the book. A multi-file merge succeeded if one file is left; a single-file encode if it is now an `.m4b` at or below the requested bitrate (+10%). Either way the result must be as long as the source (see [Length check](#length-check)). Failures count toward `MAX_CONVERSION_FAILURES`.
+2. Checks the outcome of earlier encodes and embeds, after asking ABS to rescan the book. A multi-file merge succeeded if one `.m4b` is left; a single-file encode if it is now an `.m4b` at or below the requested bitrate (+10%), or an `.m4b` whose size changed (encoding it again would only lose quality; a warning gives the bitrate). Audio files excluded in ABS are ignored, as ABS's encoder does. Either way the result must be as long as the source (see [Length check](#length-check)). Failures count toward `MAX_CONVERSION_FAILURES`.
 3. Fills the `MAX_PARALLEL_CONVERSIONS` slots not used by encodes already running in ABS: multi-file books first, then optionally re-encodes, converts or embeds metadata in single-file books. Books with an `EXCLUDE_TAG` tag are left alone, books added less than `NEW_BOOK_HOLD_MINUTES` ago wait, and with `ENCODE_HOURS` no conversion starts outside those hours.
 
-Only one cycle runs at a time. Encodes run inside ABS, so stopping the container never interrupts one. With `LOG_PROGRESS`, a finished encode or embed is checked as soon as ABS reports it, not at the next cycle.
+Only one cycle runs at a time. Encodes run inside ABS, so stopping the container never interrupts one. With `LOG_PROGRESS`, a finished encode or embed is checked as soon as ABS reports it, not at the next cycle, and again after 15 and 60 seconds if ABS can't show the new file yet.
 
 After `LOG_HEARTBEAT_MINUTES` (default 60, `0` = off) with no log output, a heartbeat line shows that the container is alive: whether it is idle or how long the current cycle has run, and the next scheduled check with the time left until it (see [Example log](#example-log)).
 
@@ -20,13 +20,16 @@ With `DRY_RUN=true`, a cycle runs at startup (and on schedule) and logs every co
 
 ## Length check
 
-ABS writes the new `.m4b` over the original in place. Before each encode the converter records the book's total length (from ABS's per-file durations); afterwards the result must be within 1% or 30 seconds of it, whichever is larger. A result outside that is **not** counted as converted:
+ABS moves the parts of a book to its cache and writes the new `.m4b` over the first one in place; an embed rewrites the file in place. An ABS crash, a full disk or a failed move can leave a partial or doubled book. Before each encode and embed the converter records the book's total length (from ABS's per-file durations); afterwards the result must be within 1% or 30 seconds of it, whichever is larger. A result outside that is **not** counted as converted, whether the job finished, failed or was cut off:
 
 - A `WARNING` with both lengths is logged and sent as a notification, and the conversion log entry has `"lengthMatched": false`.
-- The book is blocked at once (no retries): re-encoding the damaged file would only hide the loss. Restore the original from a backup, then edit the book's metadata in ABS to lift the block.
+- The book is blocked at once (no retries): encoding what is left would hide the loss and overwrite the originals in ABS's cache.
+- After an encode, look for the originals in ABS's metadata folder under `cache/items/<item id>` (in the warning) **before purging ABS's items cache**; otherwise restore from a backup. Embeds leave no copy there.
+- The block lifts by itself once ABS shows the book at its original length again (rescan it after restoring). Editing metadata doesn't lift it. If the new length is right (you replaced the files yourself), stop the container and delete the book's entry from `failures.json`.
+- Set `FAILURE_PERSIST_PATH`, or a restart forgets the block.
 - The batch summary counts it as "with the wrong length".
 
-If ABS doesn't report a length for every file, the check is skipped for that book.
+If ABS doesn't report a length for every file, a finished encode isn't checked. One that failed or was cut off is then judged by the number of files, and that block lifts when the metadata is edited.
 
 ## Excluding books
 
@@ -51,7 +54,7 @@ If ABS doesn't report a length for every file, the check is skipped for that boo
 
 ## Notifications
 
-Needs an [Apprise API](https://github.com/caronc/apprise-api) server the container can reach. Sent: the "All work finished" summary, each book that reaches `MAX_CONVERSION_FAILURES`, and each conversion that fails the [length check](#length-check). Nothing is sent in a dry run, and a failed send only logs a warning.
+Needs an [Apprise API](https://github.com/caronc/apprise-api) server the container can reach. Sent: the "All work finished" summary, each book that reaches `MAX_CONVERSION_FAILURES`, and each conversion or embed that fails the [length check](#length-check). Nothing is sent in a dry run. A send that can't have arrived (connection refused, 429, 502, 503) is tried twice more; otherwise a failed send only logs a warning.
 
 - Targets in the request: `APPRISE_URL=http://apprise:8000/notify` plus `APPRISE_URLS` (or `APPRISE_URLS_FILE`, for a secret).
 - Config stored on the server: `APPRISE_URL=http://apprise:8000/notify/<key>`.
@@ -80,7 +83,7 @@ The two examples are the same container, setting for setting: read-only root wit
 
 | File | Holds | If lost |
 |---|---|---|
-| `failures.json` (`FAILURE_PERSIST_PATH`) | Failed attempts per book | Blocked books are retried |
+| `failures.json` (`FAILURE_PERSIST_PATH`) | Failed attempts per book, and books blocked by the [length check](#length-check) | Blocked books are retried, damaged ones included |
 | `scan-cache.json` (`SCAN_CACHE_PATH`) | Books found to need nothing, books this converter encoded, encodes/embeds in flight | Every book is rechecked, in-flight work isn't judged, and a book ABS reports at a stale bitrate can be re-encoded |
 | `conversions.log` (`CONVERSION_LOG_PATH`) | JSON line per completed encode/embed | History only |
 
@@ -104,8 +107,8 @@ The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_
 | `APPRISE_URLS` / `APPRISE_URLS_FILE` | — | Apprise target URL(s), comma-separated, for the stateless `/notify` endpoint |
 | `CRON_SETTING` | `20 * * * *` | Cron schedule |
 | `RUN_ON_START` | `false` | Also run a cycle at startup |
-| `BITRATE` | `128k` | Encode bitrate, or `source` to match each book |
-| `BITRATE_CAP` | — | Lower of source bitrate and this cap; never upscales. Overrides `BITRATE` |
+| `BITRATE` | `128k` | Encode bitrate (`8k` to `1536k`), or `source` to match each book (at least 32k) |
+| `BITRATE_CAP` | — | Lower of source bitrate and this cap (`8k` to `1536k`); never upscales, except that a source under 32k counts as 32k. Overrides `BITRATE` |
 | `CODEC` | ABS default (`aac`) | `copy` merges/remuxes without re-encoding (and turns `CONVERT_SINGLE_FILES` off, since a copy keeps the bitrate) |
 | `MAX_CONVERSION_FAILURES` | `3` | Failed attempts before a book is skipped |
 | `FAILURE_PERSIST_PATH` | — | Keep failure counts across restarts, e.g. `/data/failures.json` |
@@ -133,7 +136,7 @@ Every boolean setting accepts `true/1/yes/on` and `false/0/no/off`, in any case 
 
 ## Failures
 
-A book is skipped after `MAX_CONVERSION_FAILURES` failed attempts (no single `.m4b` afterwards, or a 4xx from ABS), or at once when a conversion fails the [length check](#length-check). Network errors, 5xx responses and ABS's "already processing" answer don't count. **To retry a skipped book, fix its metadata in ABS**: the count resets automatically. Or stop the container, delete the book's entry from `failures.json` (or raise `MAX_CONVERSION_FAILURES`) and start it again; a running container rewrites the file from memory, so editing it live has no effect.
+A book is skipped after `MAX_CONVERSION_FAILURES` failed attempts (no single `.m4b` afterwards, or a 4xx from ABS about the book), or at once when it fails the [length check](#length-check). Network errors, 5xx responses, access errors (401, 403, 429), 404 and ABS's "already processing" answer don't count. An access error, or three requests in a row without an answer, ends that cycle's scan. Books ABS marks missing or invalid (e.g. an unmounted share) are left alone. **To retry a skipped book, fix its metadata in ABS**: the count resets automatically (not for a book blocked by the length check, see there). Or stop the container, delete the book's entry from `failures.json` (or raise `MAX_CONVERSION_FAILURES`) and start it again; a running container rewrites the file from memory, so editing it live has no effect.
 
 With `SCAN_CACHE_PATH` set, every encode and embed is saved before it is requested, so a restart or crash at any point still checks its outcome instead of starting it again. A start request that gets no answer (timeout, 502-504) is checked the same way; if nothing changed, the book is retried without counting a failure, unless ABS's live feed reported the task, which proves it ran. A live-feed event is matched to the kind of work pending (encode or embed), so another task on the same book can't end an encode early. While ABS is unreachable, outcome checks wait rather than give up.
 
@@ -155,7 +158,7 @@ Active conversions: 0, outside ENCODE_HOURS (01:00-07:00), not starting conversi
 [Audiobooks ed02e785] Skipping (EXCLUDE_TAG): Dracula
 [Audiobooks ed02e785] Skipping: Dracula — new book, held until 18:45 (NEW_BOOK_HOLD_MINUTES)
 [2026-12-14 19:21:00] Heartbeat: idle. Next check: 2026-12-15 00:20:00 (in 4h 59m)
-WARNING: [Audiobooks ed02e785] Conversion of "Dracula" has the wrong length: 15h 25m before, 2h 10m after. Audiobookshelf replaced the original in place; restore it from a backup — item will be skipped until its metadata is edited in Audiobookshelf
+WARNING: [Audiobooks ed02e785] Conversion of "Dracula" has the wrong length: 15h 25m before, 2h 10m after. Audiobookshelf replaced the original in place (Audiobookshelf may still have it in its metadata folder, cache/items/li_abc, until that cache is purged); restore it from a backup — item will be skipped until the book is back to its original length
 ```
 
 ## Housekeeping

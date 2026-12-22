@@ -5,6 +5,13 @@ const SINGLE_FILE_TOLERANCE = 1.1;
 /** Default when neither source nor target bitrate is known */
 const FALLBACK_KBPS = 128;
 /**
+ * Lowest bitrate requested on the strength of a source bitrate alone. ABS's
+ * size and duration can describe a half-copied file, which makes the average
+ * absurdly low; encoding at it would ruin the book for good. An explicit
+ * lower BITRATE or BITRATE_CAP still applies.
+ */
+const MIN_SOURCE_KBPS = 32;
+/**
  * A finished encode may differ in length from its source by this share or
  * LENGTH_TOLERANCE_MIN_SEC, whichever is larger. Merging many parts adds a
  * little encoder padding per file; a truncated encode is normally far off.
@@ -65,6 +72,34 @@ function lengthMatches(beforeSec, afterSec) {
   if (!(beforeSec > 0) || !(afterSec > 0)) return null;
   const tolerance = Math.max(beforeSec * LENGTH_TOLERANCE_RATIO, LENGTH_TOLERANCE_MIN_SEC);
   return Math.abs(afterSec - beforeSec) <= tolerance;
+}
+
+/**
+ * Whether a book's audio no longer adds up to what it was before ABS worked
+ * on it. ABS moves parts 2..n to its cache and overwrites part 1 in place,
+ * so an ABS crash, a full disk or a failed move leaves a partial (or doubled)
+ * book that must never be encoded as if it were whole.
+ * Compares lengths; when a length is unknown, the number of files.
+ * @param {{ durationSec?: number | null, fileCount?: number } | null | undefined} before
+ * @param {Array<{ durationSec?: number | null }>} files current, not empty
+ * @returns {boolean}
+ */
+function isDamaged(before, files) {
+  if (!before) return false;
+  const matches = lengthMatches(before.durationSec, totalDurationSec(files));
+  return matches === null ? files.length !== before.fileCount : !matches;
+}
+
+/**
+ * Whether the files are exactly the ones recorded before the work started.
+ * @param {ReturnType<typeof summarizeAudioFiles>} before
+ * @param {Array<object>} files
+ * @returns {boolean} false when a size is unknown
+ */
+function isUnchanged(before, files) {
+  const now = summarizeAudioFiles(files);
+  return !!before && !!now && before.sizeBytes > 0
+    && before.sizeBytes === now.sizeBytes && before.fileCount === now.fileCount && before.path === now.path;
 }
 
 const SIZE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -149,26 +184,28 @@ function singleFileTargetKbps(config) {
  * - BITRATE_CAP: lower of source and cap (cap if source unknown)
  * - BITRATE=source: source (128k if unknown)
  * - otherwise: BITRATE
+ * A source below MIN_SOURCE_KBPS counts as MIN_SOURCE_KBPS.
  * @param {{ bitrateSource: boolean, bitrateKbps: number | null, bitrateCapKbps: number | null }} config
  * @param {number | null} sourceKbps
  * @returns {number}
  */
 function multiFileBitrate(config, sourceKbps) {
-  if (config.bitrateCapKbps) return sourceKbps ? Math.min(sourceKbps, config.bitrateCapKbps) : config.bitrateCapKbps;
-  if (config.bitrateSource) return sourceKbps || FALLBACK_KBPS;
+  const source = sourceKbps ? Math.max(sourceKbps, MIN_SOURCE_KBPS) : null;
+  if (config.bitrateCapKbps) return source ? Math.min(source, config.bitrateCapKbps) : config.bitrateCapKbps;
+  if (config.bitrateSource) return source || FALLBACK_KBPS;
   return config.bitrateKbps;
 }
 
 /**
- * Bitrate for a single-file re-encode: never above the source, so nothing is
- * upscaled; target (or 128k) when the source bitrate is unknown.
+ * Bitrate for a single-file re-encode: never above the source (or
+ * MIN_SOURCE_KBPS), so nothing is upscaled; target (or 128k) when the source bitrate is unknown.
  * @param {{ bitrateKbps: number | null, bitrateCapKbps: number | null }} config
  * @param {number | null} sourceKbps
  * @returns {number}
  */
 function singleFileBitrate(config, sourceKbps) {
   const target = singleFileTargetKbps(config);
-  if (sourceKbps) return target ? Math.min(sourceKbps, target) : sourceKbps;
+  if (sourceKbps) return Math.min(Math.max(sourceKbps, MIN_SOURCE_KBPS), target || Infinity);
   return target || FALLBACK_KBPS;
 }
 
@@ -222,16 +259,19 @@ const TAG_LABELS = {
   tagGrouping: 'series',
 };
 
+/** Array elements that aren't null, or [] for anything that isn't an array */
+const listOf = (v) => (Array.isArray(v) ? v.filter((e) => e != null) : []);
+
 /** @param {object} metadata expanded ABS book metadata */
 function getExpectedTags(metadata) {
   return {
     tagTitle: metadata.title,
-    tagArtist: (metadata.authors || []).map((a) => a.name).join(', '),
+    tagArtist: listOf(metadata.authors).map((a) => a.name).join(', '),
     tagAlbum: (metadata.title || '') + (metadata.subtitle ? `: ${metadata.subtitle}` : ''),
-    tagComposer: (metadata.narrators || []).join(', '),
-    tagGenre: (metadata.genres || []).join('; '),
+    tagComposer: listOf(metadata.narrators).join(', '),
+    tagGenre: listOf(metadata.genres).join('; '),
     tagDate: metadata.publishedYear,
-    tagGrouping: (metadata.series || []).map((s) => s.name + (s.sequence ? ` #${s.sequence}` : '')).join('; '),
+    tagGrouping: listOf(metadata.series).map((s) => s.name + (s.sequence ? ` #${s.sequence}` : '')).join('; '),
   };
 }
 
@@ -256,28 +296,30 @@ function getMetadataDifferences(metadata, metaTags) {
 /**
  * Evaluate an encode once its task is no longer active.
  * ABS drops finished tasks from /api/tasks, so success is read from the
- * item's files: multi-file → exactly one file now; single-file → one m4b at
- * or below the requested bitrate (+10%). With CODEC=copy the bitrate is not
- * applied, so one m4b is enough and no bitrate is compared.
+ * item's files: multi-file → exactly one m4b now; single-file → one m4b at
+ * or below the requested bitrate (+10%), or one whose size changed: the
+ * encoder can overshoot a very low bitrate, and encoding its output again
+ * would only lose quality. With CODEC=copy the bitrate is not applied, so
+ * one m4b is enough and no bitrate is compared.
  *
  * `lengthMatched` compares the result's length with the source's
  * (`pending.before.durationSec`); false means ABS replaced the book with a
  * file of the wrong length, which the caller must not count as converted.
- * @param {{ singleFile?: boolean, requestedKbps: number, codec?: string | null, before?: { durationSec?: number | null } | null }} pending
+ * @param {{ singleFile?: boolean, requestedKbps: number, codec?: string | null, reportedFailed?: boolean, before?: { durationSec?: number | null, sizeBytes?: number | null } | null }} pending
  * @param {Array<{ path: string | null, bitrateKbps: number | null, durationSec?: number | null }>} files
  * @returns {{ succeeded: boolean, bitrateMatched: boolean | null, lengthMatched: boolean | null }}
  */
 function evaluateEncodeOutcome(pending, files) {
   const copy = pending.codec === 'copy';
-  let succeeded;
-  if (pending.singleFile) {
-    const actual = (files[0] && files[0].bitrateKbps) || 0;
-    const path = (files[0] && files[0].path) || '';
-    const isM4b = path === '' || isM4bPath(path);
-    const bitrateOk = copy || (pending.requestedKbps > 0 && actual > 0 && actual <= pending.requestedKbps * SINGLE_FILE_TOLERANCE);
-    succeeded = files.length === 1 && isM4b && bitrateOk;
-  } else {
-    succeeded = files.length === 1;
+  // The encoder always writes an m4b; an unknown path gets the benefit of the doubt
+  const path = (files[0] && files[0].path) || '';
+  let succeeded = files.length === 1 && (path === '' || isM4bPath(path));
+  if (succeeded && pending.singleFile && !copy) {
+    const actual = files[0].bitrateKbps || 0;
+    const bitrateOk = pending.requestedKbps > 0 && actual > 0 && actual <= pending.requestedKbps * SINGLE_FILE_TOLERANCE;
+    const beforeBytes = pending.before && pending.before.sizeBytes;
+    const rewritten = !pending.reportedFailed && beforeBytes > 0 && files[0].sizeBytes > 0 && files[0].sizeBytes !== beforeBytes;
+    succeeded = bitrateOk || rewritten;
   }
 
   // Encoders never hit the target exactly: allow 10% (at least 8 kbps)
@@ -299,6 +341,8 @@ module.exports = {
   totalSizeBytes,
   totalDurationSec,
   lengthMatches,
+  isDamaged,
+  isUnchanged,
   formatBytes,
   describeSizeChange,
   describeTotalSize,

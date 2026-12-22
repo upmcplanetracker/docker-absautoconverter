@@ -9,6 +9,10 @@ const { loadJson, saveJsonAtomic } = require('./persist');
  * Audiobookshelf changes (different metadataKey), the entry is reset so a
  * fixed book is retried automatically. Successful attempts clear the entry.
  *
+ * A damaged book's entry also has `expectedSec`, the length it had before.
+ * It ignores metadata changes (ABS's own rescan rewrites metadata from tags)
+ * and goes only when the caller finds the book restored and clears it.
+ *
  * With a persist path, state is loaded at startup and saved atomically
  * (temp file + rename) after every change.
  */
@@ -24,7 +28,7 @@ class FailureTracker {
     this.readOnly = readOnly;
     this.maxFailures = maxFailures;
     this.log = log;
-    /** @type {Map<string, { title: string | null, count: number, metadataKey: string | null }>} */
+    /** @type {Map<string, { title: string | null, count: number, metadataKey: string | null, expectedSec?: number }>} */
     this.entries = new Map();
     /** True after a failed save, so flush() retries it */
     this.dirty = false;
@@ -41,7 +45,10 @@ class FailureTracker {
       // Old upstream files stored a plain number instead of an object
       const entry = typeof value === 'number' ? { title: null, count: value } : value;
       if (!entry || typeof entry.count !== 'number') continue;
-      this.entries.set(itemId, { title: entry.title || null, count: entry.count, metadataKey: entry.metadataKey || null });
+      this.entries.set(itemId, {
+        title: entry.title || null, count: entry.count, metadataKey: entry.metadataKey || null,
+        ...(entry.expectedSec > 0 ? { expectedSec: entry.expectedSec } : {}),
+      });
     }
     this.log(`Loaded failure counts for ${this.entries.size} item(s) from ${this.path}`);
   }
@@ -69,6 +76,7 @@ class FailureTracker {
   isBlocked(itemId, metadataKey, title) {
     const entry = this.entries.get(itemId);
     if (!entry) return false;
+    if (entry.expectedSec) return true;
     if (metadataKey) {
       if (!entry.metadataKey) {
         entry.metadataKey = metadataKey;
@@ -107,17 +115,20 @@ class FailureTracker {
   /**
    * Put an item at the failure limit at once, for a result that retrying
    * would make worse (e.g. an encode that replaced the book with a shorter
-   * file). Like other blocks, it lifts when the item's metadata is edited.
+   * file). With a known original length the block holds until the book has
+   * that length again; otherwise it lifts when the item's metadata is edited,
+   * counted from the next scan, as the rescan just made may have changed it.
    * @param {string} itemId
    * @param {string} title
-   * @param {string | null} metadataKey
+   * @param {number | null | undefined} expectedSec the book's original length
    * @param {string} reason full sentence for the log and notification
    */
-  block(itemId, title, metadataKey, reason) {
+  block(itemId, title, expectedSec, reason) {
     const previous = this.entries.get(itemId);
     const count = Math.max(this.maxFailures, previous ? previous.count : 0);
-    this.entries.set(itemId, { title, count, metadataKey: metadataKey || (previous && previous.metadataKey) || null });
-    const message = `${reason} — item will be skipped until its metadata is edited in Audiobookshelf`;
+    this.entries.set(itemId, { title, count, metadataKey: null, ...(expectedSec > 0 ? { expectedSec } : {}) });
+    const until = expectedSec > 0 ? 'the book is back to its original length' : 'its metadata is edited in Audiobookshelf';
+    const message = `${reason} — item will be skipped until ${until}`;
     this.log(`WARNING: ${message}`);
     this.onBlocked(message);
     this.save();
@@ -132,6 +143,16 @@ class FailureTracker {
   attemptLabel(itemId) {
     const entry = this.entries.get(itemId);
     return entry && entry.count > 0 ? ` (Try ${entry.count + 1}/${this.maxFailures})` : '';
+  }
+
+  /**
+   * Original length of a book blocked as damaged, or null for any other item.
+   * @param {string} itemId
+   * @returns {number | null}
+   */
+  expectedLength(itemId) {
+    const entry = this.entries.get(itemId);
+    return (entry && entry.expectedSec) || null;
   }
 
   /** Forget an item's failures (after a success). */

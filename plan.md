@@ -478,3 +478,48 @@ looks the same as a hung container.
 ## Configurable log heartbeat (Dec 2026)
 
 `LOG_HEARTBEAT_MINUTES` (default 60, 0 = off) replaces the fixed 1 h quiet period. Non-integers stop startup.
+
+## Boundary audit 3 (Dec 2026)
+
+Third pass, this time against Audiobookshelf's own source (master, 21 Dec
+2026): the first two hardened this service's state; what was left is mostly
+wrong conclusions about ABS's state after ABS was interrupted. Every row has
+a regression test in `test/boundary.test.js` that fails on `main` (e73c524).
+
+ABS facts relied on: `AbMergeManager` copies part 1 and *moves* parts 2..n to
+`metadata/cache/items/<id>`, logs and ignores errors while doing so, then
+writes the m4b over part 1 in place and renames it. The next encode of the
+same item overwrites those cached files. Tasks live in memory only. An embed
+rewrites the file in place from `<name>.tmp.<ext>` in the same folder.
+`POST /scan` answers 500 for library-root items. The file watcher hides a
+just-written file from rescans for 10 s. Rescans rewrite metadata from tags.
+
+| # | Boundary | Problem | Effect | Fix |
+|---|----------|---------|--------|-----|
+| A | ABS restart / full disk | Length was compared only for encodes that looked successful. Parts moved away, a truncated single file, or parts left beside the m4b counted as an ordinary failure | **Silent loss**: the retry encodes the partial book, passes the length check against that partial book, and overwrites the originals in ABS's cache | `media.isDamaged` on every unsuccessful outcome (length, or file count if unknown); a merge result must be an m4b |
+| B | Restart / API | The block on a damaged book lifted on any metadata change, which ABS's rescan itself causes | As A | Entry keeps `expectedSec`; holds until the book has that length again (checked once per book version) |
+| C | ABS restart | Embeds had no length check; a cut-off embed also leaves its temp copy, turning the book into a "multi-file" one | **Silent loss**, then a merge of the truncated file and the copy | `before` recorded for embeds, same check |
+| D | API values / env | A half-copied file's size gives an absurdly low average, used as encode bitrate; `BITRATE=128000` or `1k` accepted | Book irreversibly encoded at a few kbps, or bloated | 32k floor on source-derived bitrates; env range 8k-1536k |
+| E | API response | Files excluded in ABS were counted | A good merge judged failed and redone; the book stays in the "multi" list | Excluded files dropped; fewer than two included files = nothing to merge |
+| F | API response | A refused rescan fell through to unchanged data = "failed" | Library-root books re-encoded after a good encode | Unchanged data after a refused rescan is inconclusive, unless ABS reported the failure |
+| G | API response | An encode that landed above the requested bitrate was "failed" | Re-encoded up to `MAX_CONVERSION_FAILURES` times, losing quality each time | A rewritten m4b of the right length counts as converted, with the bitrate warning |
+| H | API response | 401/403/429, and 404 for missing files, counted against the book; a revoked key used up outcome checks | A non-admin key or an unmounted share blocks the whole library until each book is edited | Only a 4xx about the book counts; an access error ends the scan; access errors are transient for outcome checks |
+| I | API response | Books marked missing/invalid were scanned and started | Wasted requests; with H, blocks | Skipped, logged once per version |
+| J | Network / health check | An ABS that accepts but never answers costs a timeout per book (500 x 30 s > `HEALTH_MAX_CYCLE_MINUTES`); results saved only at the cycle's end | Container killed mid-cycle, same books rechecked, forever | Scan ends after 3 unanswered requests; cache flushed per page |
+| K | API response | `authors: [null]`, non-array fields or a non-string path threw | One odd book aborts every cycle before the books after it | Fields normalised |
+| L | Timestamps | `addedAt` far in the future sets a timer beyond 2^31-1 ms, which Node fires at once | Cycles in a tight loop against ABS | Add time more than a day ahead is ignored; timer clamped |
+| M | Socket / timing | Checks seconds apart (task_finished, backfill) used up the 3 tries; an inconclusive check waited for the next cron run | Good encode given up as "unknown", or judged hours late | Only scheduled cycles count; rechecks after 15 s and 60 s |
+| N | File I/O | A corrupt or newer state file that couldn't be moved aside was overwritten | State lost | Startup error |
+| O | Network / restart | Notifications sent once, and cut off by shutdown | A data-loss warning silently lost | Two retries when certainly undelivered; shutdown waits for them within the grace period |
+| P | Restart | A cycle kept starting encodes during the shutdown grace period | Needless uncertain starts | Scan stops on shutdown |
+| Q | Env | Repeated `LIBRARY_ID` scanned twice | Duplicate requests, double counts in a dry run | Deduplicated |
+| - | Schedule | An `ENCODE_HOURS` opening during a running cycle was skipped (no unit test: `index.js`) | With a sparse cron, a night without conversions | Queued like the end of a hold |
+
+### Checked and left as is
+
+- Without `SCAN_CACHE_PATH`, a host reboot mid-encode loses the recorded length, so A can't be detected. Documented as strongly recommended.
+- If ABS can't probe a truncated file it keeps the old length, so the book looks unchanged; the retry then fails inside ABS before anything is overwritten, and the book is blocked after `MAX_CONVERSION_FAILURES`.
+- An encode task whose cache folder can't be created stays in ABS's task list until ABS restarts and holds a slot. ABS bug; can't be told from a slow encode here.
+- Two instances sharing one `/data` overwrite each other's state. Not guarded.
+- `TOKEN_FILE` is read once: a rotated key needs a restart (each cycle logs the 401).
+- DST: an `ENCODE_HOURS` range opening in the skipped spring hour gets no opening run that day; scheduled runs inside the range still work.

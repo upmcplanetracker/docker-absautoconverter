@@ -17,6 +17,13 @@ class ConfigError extends Error {
 /** Largest delay Node timers accept; above it Node silently uses 1 ms */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
+/**
+ * Accepted bitrates. The range catches a value in bps ("128000") or a typo
+ * ("1k"): encodes replace the original, so either would ruin or bloat books.
+ */
+const MIN_KBPS = 8;
+const MAX_KBPS = 1536;
+
 const TRUE_VALUES = ['true', '1', 'yes', 'on'];
 const FALSE_VALUES = ['false', '0', 'no', 'off', ''];
 
@@ -58,8 +65,8 @@ function loadConfig(env, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) 
   // Accepts "64k", "64K" or "64"; returns kbps as a number
   const kbps = (name, value) => {
     const match = /^(\d+)k?$/i.exec(value);
-    if (!match || Number(match[1]) <= 0) {
-      errors.push(`${name} must be a bitrate like "64k" (got "${value}")`);
+    if (!match || Number(match[1]) < MIN_KBPS || Number(match[1]) > MAX_KBPS) {
+      errors.push(`${name} must be a bitrate like "64k", ${MIN_KBPS}k to ${MAX_KBPS}k (got "${value}")`);
       return null;
     }
     return Number(match[1]);
@@ -97,7 +104,7 @@ function loadConfig(env, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) 
   if (appriseUrls && !appriseUrl) warnings.push('APPRISE_URLS has no effect without APPRISE_URL');
 
   // LIBRARY_ID
-  const libraryIds = raw('LIBRARY_ID').split(',').map((s) => s.trim()).filter(Boolean);
+  const libraryIds = [...new Set(raw('LIBRARY_ID').split(',').map((s) => s.trim()).filter(Boolean))];
   if (libraryIds.length === 0) errors.push('LIBRARY_ID is required');
 
   // TOKEN / TOKEN_FILE

@@ -96,14 +96,32 @@ function describeError(error) {
 }
 
 /**
- * True when the error is an HTTP 4xx response, i.e. ABS rejected the request
- * itself (as opposed to a network problem or server error).
+ * Statuses about the caller, not the book: bad, revoked or non-admin API key
+ * (ABS hides encode tasks from non-admins and answers their starts with 403),
+ * proxy login, request timeout, rate limit.
+ */
+const ACCESS_STATUSES = new Set([401, 403, 407, 408, 429]);
+
+/**
+ * True when ABS (or a proxy) turned the caller away, so every other request
+ * of this cycle would fare the same.
  * @param {unknown} error
  * @returns {boolean}
  */
-function isClientError(error) {
+function isAccessError(error) {
+  return ACCESS_STATUSES.has(statusOf(error));
+}
+
+/**
+ * True when ABS rejected this particular book: a 4xx that is neither an
+ * access problem nor a 404, which ABS also answers for a book whose files
+ * are missing at the moment (an unmounted share).
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+function isBookRejection(error) {
   const status = statusOf(error);
-  return typeof status === 'number' && status >= 400 && status < 500;
+  return typeof status === 'number' && status >= 400 && status < 500 && status !== 404 && !isAccessError(error);
 }
 
 /** HTTP status of an axios error, or undefined when there was no response. */
@@ -148,6 +166,19 @@ function isAlreadyRunning(error) {
   return /already (?:processing|in queue)/i.test(body);
 }
 
+/**
+ * True when a request certainly wasn't handled and sending it again can't
+ * duplicate it: the connection never opened, or a gateway or rate limit
+ * answered. A timeout or reset may have been delivered, so it doesn't count.
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+function isSafeToResend(error) {
+  const status = statusOf(error);
+  if (status !== undefined) return status === 429 || status === 502 || status === 503;
+  return !!error && NOT_SENT_CODES.has(error.code);
+}
+
 /** True for HTTP 404: the item no longer exists in ABS. */
 function isNotFound(error) {
   return statusOf(error) === 404;
@@ -156,7 +187,8 @@ function isNotFound(error) {
 /**
  * True when a read got no usable answer and should simply be retried later:
  * a network error with no response (timeout, refused, reset), a gateway
- * status, or a body of the wrong shape (`EBADRESPONSE` from AbsClient).
+ * status, an access problem (isAccessError), or a body of the wrong shape
+ * (`EBADRESPONSE` from AbsClient).
  * These must not count as a failed check: an ABS outage says nothing about
  * the book. A plain Error without a code (a bug, not the network) is not
  * transient, so it still ends in "giving up" instead of retrying forever.
@@ -167,11 +199,11 @@ function isTransient(error) {
   if (!error || typeof error !== 'object') return false;
   if (error.code === 'EBADRESPONSE') return true;
   const status = statusOf(error);
-  if (status !== undefined) return GATEWAY_STATUSES.has(status);
+  if (status !== undefined) return GATEWAY_STATUSES.has(status) || isAccessError(error);
   return error.isAxiosError === true || typeof error.code === 'string';
 }
 
 module.exports = {
   log, msSinceLastLog, heartbeatMessage, formatTimestamp, formatClock, formatDuration, describeError,
-  isClientError, wasRefused, isAlreadyRunning, isNotFound, isTransient,
+  isAccessError, isBookRejection, isSafeToResend, wasRefused, isAlreadyRunning, isNotFound, isTransient,
 };

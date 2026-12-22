@@ -15,6 +15,16 @@ const HEARTBEAT_INTERVAL_MS = 30 * 1000;
 const SHUTDOWN_GRACE_MS = 20 * 1000;
 /** runCycle() reason for the NEW_BOOK_HOLD_MINUTES timer */
 const HOLD_ENDED = 'hold ended';
+/** runCycle() reason for an ENCODE_HOURS range opening */
+const HOURS_OPENED = 'encode hours opened';
+/**
+ * Waits before looking again at an outcome that couldn't be judged when ABS
+ * reported the task finished. ABS's file watcher hides a just-written file
+ * from rescans for about 10 s; without this the book waits for the next cycle.
+ */
+const RECHECK_DELAYS_MS = [15 * 1000, 60 * 1000];
+/** Longest delay Node timers accept; a longer one fires at once */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 let config;
 try {
@@ -76,19 +86,37 @@ const progressFeed = config.logProgress || config.backfillSlots
     // Resolve a finished encode or embed right away so its completion line
     // isn't deferred to the next cron cycle; after the batch summary, say
     // when the next cycle runs
-    onFinished: (itemId, finishedTask) => {
-      if (shuttingDown) return;
-      const backfill = config.backfillSlots && converter.isPendingEncode(itemId);
-      converter.handleTaskFinished(itemId, finishedTask, { deferSummary: backfill })
-        .then((batchDone) => {
-          if (backfill) runCycle('backfill');
-          else if (batchDone) logNextRun();
-        })
-        .catch((error) => log(`Error checking finished task for item ${itemId}: ${describeError(error)}`));
-    },
+    onFinished: (itemId, finishedTask) => resolveFinished(itemId, finishedTask),
   })
   : null;
 if (progressFeed) progressFeed.start();
+
+/**
+ * Judge a finished task, refill its slot (BACKFILL_SLOTS), and look again
+ * shortly (RECHECK_DELAYS_MS) if ABS couldn't show the result yet.
+ * @param {string} itemId
+ * @param {object} finishedTask task JSON from ABS
+ * @param {number} [attempt] rechecks done so far
+ */
+function resolveFinished(itemId, finishedTask, attempt = 0) {
+  if (shuttingDown) return;
+  const entry = converter.pending.get(itemId);
+  const backfill = config.backfillSlots && converter.isPendingEncode(itemId);
+  converter.handleTaskFinished(itemId, finishedTask, { deferSummary: backfill })
+    .then((batchDone) => {
+      if (entry && converter.pending.get(itemId) === entry && attempt < RECHECK_DELAYS_MS.length) {
+        setTimeout(() => {
+          // Already judged by a cycle (and perhaps started again) meanwhile
+          if (converter.pending.get(itemId) !== entry) return;
+          // The failure itself has been logged; only the outcome is open
+          resolveFinished(itemId, { action: finishedTask.action }, attempt + 1);
+        }, RECHECK_DELAYS_MS[attempt]);
+      }
+      if (backfill) runCycle('backfill');
+      else if (batchDone) logNextRun();
+    })
+    .catch((error) => log(`Error checking finished task for item ${itemId}: ${describeError(error)}`));
+}
 
 /** Start time of the running cycle, or null when idle. */
 let cycleStartedAt = null;
@@ -99,8 +127,8 @@ let currentCycle = null;
 let shuttingDown = false;
 /** An encode finished while a cycle was running; backfill once it ends */
 let backfillWanted = false;
-/** A NEW_BOOK_HOLD_MINUTES hold ended while a cycle was running; run once it ends */
-let holdRunWanted = false;
+/** Reason of a one-off run (hold ended, hours opened) that came due while a cycle was running; run once it ends */
+let queuedReason = null;
 /** One-shot timer for the earliest hold end, and that end (ms) */
 let holdTimer = null;
 let holdTimerAt = null;
@@ -118,8 +146,9 @@ function runCycle(reason) {
       backfillWanted = true;
       return currentCycle;
     }
-    if (reason === HOLD_ENDED) {
-      holdRunWanted = true;
+    // Neither comes round again soon: skipping one could cost a whole night's hours
+    if (reason === HOLD_ENDED || reason === HOURS_OPENED) {
+      queuedReason = reason;
       return currentCycle;
     }
     log(`Previous cycle still running (started ${cycleStartedAt.toISOString()}), skipping ${reason} run`);
@@ -138,13 +167,11 @@ function runCycle(reason) {
       cycleStartedMono = null;
       currentCycle = null;
       writeHeartbeat();
-      if (backfillWanted) {
-        backfillWanted = false;
-        runCycle('backfill');
-      } else if (holdRunWanted) {
-        holdRunWanted = false;
-        runCycle(HOLD_ENDED);
-      }
+      // A full cycle also refills slots, so it covers a wanted backfill
+      const next = queuedReason || (backfillWanted ? 'backfill' : null);
+      queuedReason = null;
+      backfillWanted = false;
+      if (next) runCycle(next);
     });
   return currentCycle;
 }
@@ -161,13 +188,12 @@ function scheduleHoldEnd() {
   if (holdTimer && holdTimerAt <= end) return;
   clearTimeout(holdTimer);
   holdTimerAt = end;
-  // A second past the end, so the book is no longer held when the cycle looks;
-  // at most a week away (NEW_BOOK_HOLD_MINUTES max), well within Node's timer limit
+  // A second past the end, so the book is no longer held when the cycle looks
   holdTimer = setTimeout(() => {
     holdTimer = null;
     holdTimerAt = null;
     runCycle(HOLD_ENDED);
-  }, Math.max(end - Date.now(), 0) + 1000);
+  }, Math.min(Math.max(end - Date.now(), 0) + 1000, MAX_TIMER_MS));
 }
 
 /**
@@ -207,7 +233,7 @@ const task = cron.schedule(config.cronSetting, () => runCycle('scheduled'), { na
 // ENCODE_HOURS: also run a cycle as each range opens, so the window isn't
 // wasted when no CRON_SETTING time falls inside it
 const windowTasks = config.encodeHours
-  ? config.encodeHours.openingHours().map((hour) => cron.schedule(`0 ${hour} * * *`, () => runCycle('encode hours opened'), { name: `abs-autoconverter-hours-${hour}`, noOverlap: true }))
+  ? config.encodeHours.openingHours().map((hour) => cron.schedule(`0 ${hour} * * *`, () => runCycle(HOURS_OPENED), { name: `abs-autoconverter-hours-${hour}`, noOverlap: true }))
   : [];
 log('Scheduler started');
 
@@ -237,7 +263,8 @@ function logQuietHeartbeat() {
 if (config.runOnStart) runCycle('startup');
 
 /**
- * Stop scheduling, give a running cycle a short grace period, then exit.
+ * Stop scheduling and starting work, give a running cycle and unsent
+ * notifications a short grace period, then exit.
  * Starts and outcomes are already saved as they happen (with SCAN_CACHE_PATH
  * set); the scan cache and any failure count whose save failed are flushed
  * here in case the cycle was cut short.
@@ -246,16 +273,16 @@ if (config.runOnStart) runCycle('startup');
 async function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
+  converter.stopping = true;
   log(`${signal} received, shutting down`);
   task.stop();
   for (const windowTask of windowTasks) windowTask.stop();
   clearTimeout(holdTimer);
   clearInterval(heartbeat);
   if (progressFeed) progressFeed.stop();
-  if (currentCycle) {
-    const timeout = new Promise((resolve) => setTimeout(resolve, SHUTDOWN_GRACE_MS).unref());
-    await Promise.race([currentCycle, timeout]);
-  }
+  const timeout = new Promise((resolve) => setTimeout(resolve, SHUTDOWN_GRACE_MS));
+  // The cycle first: it may still send a notification as it ends
+  await Promise.race([Promise.resolve(currentCycle).then(() => notify.idle()), timeout]);
   scanCache.flush();
   failures.flush();
   process.exit(0);

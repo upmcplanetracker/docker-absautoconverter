@@ -122,9 +122,10 @@ class AbsClient {
    * @param {string} libraryId
    * @param {'single' | 'multi'} tracks
    * @param {number} page zero-based
-   * @returns {Promise<{ items: Array<{ id: string, title: string, updatedAt: number | null, addedAt: number | null, isFile: boolean, metadataKey: string, tags: string[] }>, hasMore: boolean }>}
+   * @returns {Promise<{ items: Array<{ id: string, title: string, updatedAt: number | null, addedAt: number | null, isFile: boolean, isMissing: boolean, metadataKey: string, tags: string[] }>, hasMore: boolean }>}
    *   `tags` are the book's ABS tags, lower-cased for EXCLUDE_TAG; `addedAt`
-   *   is when ABS added the book (ms), for NEW_BOOK_HOLD_MINUTES
+   *   is when ABS added the book (ms), for NEW_BOOK_HOLD_MINUTES;
+   *   `isMissing`: ABS marks the book missing or invalid (files not reachable)
    */
   async listItems(libraryId, tracks, page) {
     const { data } = await this.http.get(`/api/libraries/${encodeURIComponent(libraryId)}/items`, {
@@ -139,10 +140,11 @@ class AbsClient {
       .filter((r) => r && r.id && r.media && r.media.metadata && r.media.metadata.title)
       .map((r) => ({
         id: r.id,
-        title: r.media.metadata.title,
+        title: String(r.media.metadata.title),
         updatedAt: r.updatedAt || null,
         addedAt: typeof r.addedAt === 'number' && r.addedAt > 0 ? r.addedAt : null,
         isFile: !!r.isFile,
+        isMissing: !!r.isMissing || !!r.isInvalid,
         metadataKey: metadataKey(r.media.metadata),
         tags: asArray(r.media.tags).filter((t) => typeof t === 'string').map((t) => t.trim().toLowerCase()),
       }));
@@ -171,7 +173,9 @@ class AbsClient {
   }
 
   /**
-   * Expanded item with its audio files.
+   * Expanded item with its audio files. Files the user excluded in ABS are
+   * left out: its encoder ignores them too, so counting them would make a
+   * finished merge look unfinished.
    * @param {string} itemId
    */
   async getItemDetails(itemId) {
@@ -183,14 +187,14 @@ class AbsClient {
     return {
       updatedAt: data.updatedAt || null,
       metadata: isObject(data.media.metadata) ? data.media.metadata : {},
-      files: data.media.audioFiles.filter(isObject).map((f) => ({
-        path: (f.metadata && (f.metadata.path || f.metadata.filename)) || null,
+      files: data.media.audioFiles.filter((f) => isObject(f) && !f.exclude).map((f) => ({
+        path: (f.metadata && String(f.metadata.path || f.metadata.filename || '')) || null,
         codec: f.codec || null,
         ...fileBitrateKbps(f),
         sizeBytes: (f.metadata && f.metadata.size > 0) ? f.metadata.size : null,
         durationSec: f.duration > 0 ? f.duration : null,
         channels: f.channels || null,
-        metaTags: f.metaTags || {},
+        metaTags: isObject(f.metaTags) ? f.metaTags : {},
       })),
     };
   }
