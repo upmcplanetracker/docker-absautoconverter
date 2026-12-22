@@ -40,7 +40,7 @@ test('listItems maps results and builds the base64 filter', async () => {
   const { items, hasMore } = await new AbsClient({}, http).listItems('lib 1', 'multi', 2);
   assert.equal(items.length, 1);
   assert.equal(hasMore, false);
-  assert.deepEqual({ ...items[0], metadataKey: undefined }, { id: 'li_1', title: 'A', updatedAt: 5, isFile: true, metadataKey: undefined, tags: [], addedAt: null });
+  assert.deepEqual({ ...items[0], metadataKey: undefined }, { id: 'li_1', title: 'A', updatedAt: 5, isFile: true, isMissing: false, metadataKey: undefined, tags: [], addedAt: null });
   assert.equal(items[0].metadataKey, metadataKey({ title: 'A' }));
   assert.equal(tracksFilter('multi'), 'tracks.bXVsdGk=');
   assert.equal(requests[0].url, 'https://abs.example.com/api/libraries/lib%201/items?limit=100&page=2&filter=tracks.bXVsdGk%3D');

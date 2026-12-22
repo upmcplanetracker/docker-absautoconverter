@@ -25,6 +25,8 @@ class PersistError extends Error {
 
 /**
  * Rename a state file out of the way so it is kept for inspection.
+ * @throws {PersistError} when that fails (e.g. the file itself is a bind
+ *   mount): carrying on would overwrite it with empty state
  * @param {string} path
  * @param {string} suffix e.g. "corrupt" → `<path>.corrupt-<ts>`
  * @param {string} reason why, for the log line
@@ -37,7 +39,7 @@ function moveAside(path, suffix, reason, log, label) {
     fs.renameSync(path, aside);
     log(`WARNING: ${label} ${path} ${reason}; moved to ${aside} and starting fresh`);
   } catch (renameError) {
-    log(`WARNING: ${label} ${path} ${reason} and could not be moved aside: ${renameError.message}`);
+    throw new PersistError(`${label} ${path} ${reason} and could not be moved aside (${renameError.message}); mount its directory rather than the file, or remove it`);
   }
 }
 

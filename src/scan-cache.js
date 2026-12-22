@@ -5,7 +5,7 @@ const { loadJson, saveJsonAtomic, moveAside } = require('./persist');
 
 /** Single-file books found to need nothing */
 const SINGLE_FILE = 'singleFile';
-/** Multi-file books skipped by DO_NOT_MERGE_M4B */
+/** Multi-file books skipped by DO_NOT_MERGE_M4B, or with fewer than two included files */
 const SKIPPED_M4B = 'skippedM4b';
 /**
  * Books this converter encoded → the kbps it requested. Guards against

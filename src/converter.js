@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const {
-  describeError, isClientError, wasRefused, isAlreadyRunning, isNotFound, isTransient, formatClock, formatDuration,
+  describeError, isAccessError, isBookRejection, wasRefused, isAlreadyRunning, isNotFound, isTransient, formatClock, formatDuration,
 } = require('./log');
 const media = require('./media');
 const { ScanCache, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES, PENDING_EMBEDS } = require('./scan-cache');
@@ -14,6 +14,14 @@ const { ScanCache, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES, PENDING_E
 const MAX_OUTCOME_CHECKS = 3;
 /** Fields of a pending entry that only make sense in this process */
 const TRANSIENT_PENDING_FIELDS = ['resolving', 'progressStep', 'checkAttempts'];
+/**
+ * End a cycle's scan after this many item requests in a row without a usable
+ * answer: at HTTP_TIMEOUT_MS each, working through SINGLE_FILE_CHECK_BUDGET
+ * books would outlast the health check's cycle limit.
+ */
+const MAX_UNANSWERED = 3;
+/** Clock skew between ABS and this host allowed for in a book's `addedAt` */
+const MAX_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
 /**
  * Backstop for library paging: stop after this many pages (100,000 books)
  * even if Audiobookshelf keeps saying there is more, e.g. a server that
@@ -94,6 +102,16 @@ class Converter {
     this.batch = emptyBatch();
     /** True while runCycle() runs; the batch summary then waits for its end */
     this.cycleRunning = false;
+    /** True during a scheduled cycle; only those count failed outcome checks */
+    this.countChecks = false;
+    /** Set on shutdown: start nothing more */
+    this.stopping = false;
+    /** Set when ABS stops answering or refuses access; ends this cycle's scan */
+    this.scanHalted = false;
+    /** Item requests in a row without a usable answer */
+    this.unanswered = 0;
+    /** Damaged books → `updatedAt` when last found not restored */
+    this.damageChecked = new Map();
     /** Books that failed since the last scheduled cycle; backfill leaves them alone */
     this.recentFailures = new Set();
     /** Books skipped for a standing reason → "<reason>@<updatedAt>" when last logged */
@@ -161,11 +179,15 @@ class Converter {
     /** Titles this cycle skipped on the scan cache's word */
     this.cachedSkips = [];
     this.nextHoldEnd = null;
+    this.scanHalted = false;
+    this.unanswered = 0;
+    this.countChecks = !backfill;
     if (!backfill) this.recentFailures.clear();
     try {
       await this.runCycleSteps(backfill);
     } finally {
       this.cycleRunning = false;
+      this.countChecks = false;
       this.scanCache.flush();
       this.failures.flush();
     }
@@ -217,13 +239,13 @@ class Converter {
 
     let embedsStarted = 0;
     const wantsSingleConversions = (this.config.convertSingleFiles || this.config.convertNonM4b) && slots > 0;
-    if (wantsSingleConversions || this.config.embedMetadata) {
+    if (!this.shouldStop() && (wantsSingleConversions || this.config.embedMetadata)) {
       const result = await this.processSingleFile(slots, tasks, backfill);
       started += result.started;
       embedsStarted = result.embedsStarted;
     }
 
-    const pruned = backfill || dryRun ? 0 : await this.pruneDeleted();
+    const pruned = backfill || dryRun || this.shouldStop() ? 0 : await this.pruneDeleted();
     const pruneText = pruned > 0 ? `pruned ${pruned} deleted book(s)` : '';
     // Books checked and skipped this cycle already logged their reasons above
     if (!backfill) this.logCachedSkips();
@@ -368,6 +390,7 @@ class Converter {
       }
     }
     if (task.isFailed) {
+      pending.reportedFailed = true;
       const what = pending.embed ? 'metadata embed' : 'encode';
       this.logFor(pending.libraryId)(`Audiobookshelf reported the ${what} of "${pending.title}" as failed${task.error ? `: ${task.error}` : ''}`);
     }
@@ -465,11 +488,95 @@ class Converter {
     const holdMs = (this.config.newBookHoldMinutes || 0) * 60 * 1000;
     if (holdMs === 0 || !(item.addedAt > 0)) return false;
     const now = this.now();
+    // Added "in the future" (ABS's clock was wrong): no usable add time
+    if (item.addedAt > now.getTime() + MAX_CLOCK_SKEW_MS) return false;
     const end = item.addedAt + holdMs;
     if (end <= now.getTime()) return false;
     if (this.nextHoldEnd === null || end < this.nextHoldEnd) this.nextHoldEnd = end;
     this.noteSkipOnce(item, 'held', () => log(`${prefix}: ${item.title} — new book, held until ${formatClock(new Date(end), now)} (NEW_BOOK_HOLD_MINUTES)`));
     return true;
+  }
+
+  /**
+   * True if ABS marks the book missing or invalid, e.g. while a share is
+   * unmounted: a start would be refused. Logged once per version.
+   * @param {{ id: string, title: string, isMissing?: boolean, updatedAt: number | string | null }} item
+   * @param {(msg: string) => void} log
+   * @param {string} prefix start of the log line, e.g. "Single-file skip"
+   */
+  isUnavailable(item, log, prefix) {
+    if (!item.isMissing) return false;
+    this.noteSkipOnce(item, 'missing', () => log(`${prefix}: ${item.title} — Audiobookshelf marks it missing or invalid`));
+    return true;
+  }
+
+  /**
+   * Whether a book blocked as damaged must still be left alone. Looks at the
+   * book once per version; when it has its original length again (restored
+   * from a backup), the block and the record of the encode are dropped.
+   * @param {{ id: string, title: string, updatedAt: number | string | null }} item
+   * @param {(msg: string) => void} log
+   * @returns {Promise<boolean>} false if the book isn't blocked as damaged (any more)
+   */
+  async isStillDamaged(item, log) {
+    const expectedSec = this.failures.expectedLength(item.id);
+    if (!expectedSec) return false;
+    if (item.updatedAt != null && this.damageChecked.get(item.id) === item.updatedAt) return true;
+    const details = await this.fetchForScan(item, log);
+    if (!details) return true;
+    if (media.lengthMatches(expectedSec, media.totalDurationSec(details.files)) !== true) {
+      this.damageChecked.set(item.id, item.updatedAt);
+      return true;
+    }
+    log(`"${item.title}" is back to its original length, no longer blocked`);
+    this.damageChecked.delete(item.id);
+    this.scanCache.delete(ENCODED, item.id);
+    this.failures.clear(item.id);
+    return false;
+  }
+
+  /** True once this cycle must not start or look up anything more. */
+  shouldStop() {
+    return this.stopping || this.scanHalted;
+  }
+
+  /**
+   * Note whether ABS answered an item request, and end the scan when it
+   * refuses access or left MAX_UNANSWERED in a row without a usable answer.
+   * An odd body (EBADRESPONSE) is an answer: every item of a podcast library
+   * gets one, and that must not keep the other libraries from being scanned.
+   * @param {unknown} [error] the request's error; none for an answer
+   */
+  noteAnswer(error) {
+    if (!error || !isTransient(error) || error.code === 'EBADRESPONSE') {
+      this.unanswered = 0;
+      return;
+    }
+    this.unanswered++;
+    if (this.scanHalted || (!isAccessError(error) && this.unanswered < MAX_UNANSWERED)) return;
+    this.scanHalted = true;
+    this.log(isAccessError(error)
+      ? `WARNING: Audiobookshelf refused access (${describeError(error)}), ending this cycle's scan; the API key must belong to an admin user`
+      : `Audiobookshelf is not answering (${describeError(error)}), ending this cycle's scan`);
+  }
+
+  /**
+   * Item details for a scan; a failure is logged and the book left for the
+   * next cycle.
+   * @param {{ id: string, title: string }} item
+   * @param {(msg: string) => void} log
+   * @returns {Promise<object | null>}
+   */
+  async fetchForScan(item, log) {
+    try {
+      const details = await this.client.getItemDetails(item.id);
+      this.noteAnswer();
+      return details;
+    } catch (error) {
+      log(`Warning: failed to fetch "${item.title}", retrying next cycle: ${describeError(error)}`);
+      this.noteAnswer(error);
+      return null;
+    }
   }
 
   /** True if the item has a running/queued task or an unresolved outcome. */
@@ -507,8 +614,13 @@ class Converter {
     this.retryOutcomeCheck(itemId, pending, what);
   }
 
-  /** Count a failed outcome check; stop tracking after a few attempts. */
+  /**
+   * Count a failed outcome check; stop tracking after a few attempts. Only
+   * scheduled cycles count: task_finished and backfill checks can come
+   * seconds apart, while ABS's file watcher hides new files for about 10 s.
+   */
   retryOutcomeCheck(itemId, pending, what) {
+    if (!this.countChecks) return;
     pending.checkAttempts = (pending.checkAttempts || 0) + 1;
     if (pending.checkAttempts >= MAX_OUTCOME_CHECKS) {
       this.logFor(pending.libraryId)(`Warning: could not determine ${what} outcome for "${pending.title}", giving up`);
@@ -554,10 +666,12 @@ class Converter {
   /**
    * Body of checkEncodeOutcome. A rescan that got no answer defers the
    * check: judging stale data would call a good encode failed and redo it.
-   * A rescan ABS refused (500 for items in the library root, 4xx) falls
-   * through to its current data, as before.
+   * A rescan ABS refused (500 for items in the library root) falls through to
+   * its current data; if that shows no change, it says nothing about the
+   * encode, so the check is repeated rather than counted as a failure.
    */
   async resolveEncodeOutcome(itemId, pending) {
+    let rescanned = true;
     try {
       await this.client.scanItem(itemId);
     } catch (error) {
@@ -565,6 +679,7 @@ class Converter {
         this.outcomeCheckFailed(itemId, pending, 'conversion', 'rescan', error);
         return;
       }
+      rescanned = false;
     }
 
     let details;
@@ -583,8 +698,13 @@ class Converter {
     }
 
     const { succeeded, bitrateMatched, lengthMatched } = media.evaluateEncodeOutcome(pending, files);
-    if (succeeded && lengthMatched === false) {
+    if (succeeded ? lengthMatched === false : media.isDamaged(pending.before, files)) {
       this.recordWrongLength(itemId, pending, files);
+      return;
+    }
+    if (!succeeded && !rescanned && !pending.reportedFailed && media.isUnchanged(pending.before, files)) {
+      this.logFor(pending.libraryId)(`Audiobookshelf can't rescan "${pending.title}" and still shows its old file, cannot determine conversion outcome yet`);
+      this.retryOutcomeCheck(itemId, pending, 'conversion');
       return;
     }
     if (succeeded) {
@@ -631,29 +751,34 @@ class Converter {
   }
 
   /**
-   * ABS finished an encode but the result's length differs from the source
-   * (see media.lengthMatches). The original was overwritten in place, so the
-   * book is blocked at once: re-encoding the damaged file would only hide
-   * the loss. The `encoded` record stays, so the single-file scan doesn't
-   * pick the file up either. Logged, notified and written to the conversion log.
+   * An encode or embed ended (or was cut off) with the book's length changed
+   * (see media.isDamaged). The original was overwritten in place, so the
+   * book is blocked at once: encoding what is left would hide the loss, pass
+   * the next length check, and overwrite the originals ABS still has in its
+   * cache. The `encoded` record stays, so the single-file scan doesn't pick
+   * the file up either. Logged, notified and written to the conversion log.
    * @param {string} itemId
    * @param {object} pending
-   * @param {Array<object>} files the item's files after the encode
+   * @param {Array<object>} files the item's files now
    */
   recordWrongLength(itemId, pending, files) {
     const before = pending.before;
     const after = media.summarizeAudioFiles(files);
-    const length = (sec) => formatDuration(sec * 1000);
-    this.failures.block(itemId, pending.title, pending.metadataKey,
-      `[${this.libraryLabel(pending.libraryId)}] Conversion of "${pending.title}" has the wrong length: `
-      + `${length(before.durationSec)} before, ${length(after.durationSec)} after. Audiobookshelf replaced the original in place; restore it from a backup`);
+    const describe = (s) => (before.durationSec && after.durationSec
+      ? formatDuration(s.durationSec * 1000)
+      : `${s.fileCount} file(s) of unknown length`);
+    // Embeds run without ABS's backup option, so only encodes leave a copy
+    const cached = pending.embed ? '' : ` (Audiobookshelf may still have it in its metadata folder, cache/items/${itemId}, until that cache is purged)`;
+    this.failures.block(itemId, pending.title, after.durationSec ? before.durationSec : null,
+      `[${this.libraryLabel(pending.libraryId)}] ${pending.embed ? 'Metadata embed' : 'Conversion'} of "${pending.title}" has the wrong length: `
+      + `${describe(before)} before, ${describe(after)} after. Audiobookshelf replaced the original in place${cached}; restore it from a backup`);
     this.writeConversionLog({
-      type: 'encode',
+      type: pending.embed ? 'embed-metadata' : 'encode',
       title: pending.title,
       itemId,
       startedAt: pending.startedAt,
       finishedAt: this.now().toISOString(),
-      requestedBitrate: `${pending.requestedKbps}k`,
+      ...(pending.embed ? {} : { requestedBitrate: `${pending.requestedKbps}k` }),
       lengthMatched: false,
       before,
       after,
@@ -686,6 +811,11 @@ class Converter {
       details = await this.client.getItemDetails(itemId);
     } catch (error) {
       this.outcomeCheckFailed(itemId, pending, 'metadata embed', step, error);
+      return;
+    }
+    // A cut-off embed leaves a truncated file, and its temp copy beside it
+    if (details.files.length > 0 && media.isDamaged(pending.before, details.files)) {
+      this.recordWrongLength(itemId, pending, details.files);
       return;
     }
     if (details.files.length !== 1) {
@@ -784,9 +914,10 @@ class Converter {
 
   /**
    * Start a metadata embed and track it, write-ahead like startEncode.
+   * @param {Array<object>} files the item's files, for the length check afterwards
    * @returns {Promise<boolean>} whether the embed was (or may have been) queued
    */
-  async startEmbed(libraryId, item, differences) {
+  async startEmbed(libraryId, item, differences, files) {
     if (this.config.dryRun) return true;
     const entry = {
       libraryId,
@@ -794,6 +925,7 @@ class Converter {
       metadataKey: item.metadataKey,
       startedAt: this.now().toISOString(),
       embed: true,
+      before: media.summarizeAudioFiles(files),
       differences,
       uncertain: true,
     };
@@ -807,7 +939,8 @@ class Converter {
    * - 400 "already processing": ABS is busy with this item; tracked (still
    *   uncertain), not a failure.
    * - definite refusal (4xx, 500, 3xx, connection never opened): nothing
-   *   started; the intent is dropped. A 4xx counts as a failed attempt.
+   *   started; the intent is dropped. A 4xx about the book counts as a
+   *   failed attempt; one about access (401, 403, 429) ends the scan.
    * - no answer (timeout, reset, 502-504): ABS may have started it; tracked
    *   as uncertain and judged later without counting a failure if it didn't.
    * @param {string} libraryId
@@ -840,12 +973,15 @@ class Converter {
         this.recentFailures.add(item.id);
         this.scanCache.flush();
         const kind = what === 'conversion' ? 'Starting conversion' : 'Starting metadata embed';
-        if (isClientError(error)) this.failures.record(item.id, item.title, item.metadataKey, kind);
+        if (isBookRejection(error)) this.failures.record(item.id, item.title, item.metadataKey, kind);
+        this.noteAnswer(error);
         return false;
       }
       log(`No answer starting ${what} for "${item.title}" (${describeError(error)}); Audiobookshelf may have started it, its outcome will be checked`);
+      this.noteAnswer(error);
       return true;
     }
+    this.noteAnswer();
     entry.uncertain = false;
     // task_finished can resolve the work before this answer arrives (a slow
     // proxy, a short embed); re-tracking it then would judge and log it twice
@@ -858,7 +994,8 @@ class Converter {
   /**
    * Pages of a library's items, fetched lazily: breaking out of the
    * `for await` loop stops further requests. Ends after the last page, on a
-   * fetch error (logged; the next cycle retries) or after MAX_PAGES.
+   * fetch error (logged; the next cycle retries) or after MAX_PAGES. Scan
+   * results are saved after each page, so a killed cycle keeps them.
    * @param {string} libraryId
    * @param {'single' | 'multi'} tracks
    * @param {(msg: string) => void} log
@@ -874,6 +1011,7 @@ class Converter {
         return;
       }
       yield { page, items: result.items };
+      this.scanCache.flush();
       if (!result.hasMore) return;
     }
     log(`Warning: stopped after ${MAX_PAGES} pages of ${tracks}-file items; is Audiobookshelf ignoring the page parameter?`);
@@ -970,28 +1108,31 @@ class Converter {
       for await (const { items } of this.libraryPages(libraryId, 'multi', log)) {
 
         for (const item of items) {
-          if (slots <= 0) break;
+          if (slots <= 0 || this.shouldStop()) break;
           if (this.isExcluded(item)) {
             this.noteSkipOnce(item, 'excluded', () => log(`Skipping (EXCLUDE_TAG): ${item.title}`));
             continue;
           }
-          if (this.isHeld(item, log, 'Skipping')) continue;
+          if (this.isHeld(item, log, 'Skipping') || this.isUnavailable(item, log, 'Skipping')) continue;
           if (this.scanCache.isCurrent(SKIPPED_M4B, item.id, item.updatedAt)) {
             this.cachedSkips.push(item.title);
             continue;
           }
           if (this.isBusy(item.id, tasks)) { busy++; continue; }
+          if (await this.isStillDamaged(item, log)) { blocked++; continue; }
           if (this.failures.isBlocked(item.id, item.metadataKey, item.title)) { blocked++; continue; }
           if (backfill && this.recentFailures.has(item.id)) continue;
 
-          let details;
-          try {
-            details = await this.client.getItemDetails(item.id);
-          } catch (error) {
-            log(`Warning: failed to fetch "${item.title}", retrying next cycle: ${describeError(error)}`);
+          const details = await this.fetchForScan(item, log);
+          if (!details) continue;
+          const files = details.files;
+
+          if (files.length < 2) {
+            // ABS lists by all files, including ones excluded in ABS
+            log(`Skipping: ${item.title} — fewer than two audio files are included, nothing to merge`);
+            this.scanCache.set(SKIPPED_M4B, item.id, item.updatedAt);
             continue;
           }
-          const files = details.files;
 
           if (this.config.doNotMergeM4b && files.some((f) => media.isM4bPath(f.path))) {
             log(`Skipping (contains an m4b file): ${item.title} (${files.length} files, ${media.describeTotalSize(files) || 'size unknown'})`);
@@ -1009,11 +1150,11 @@ class Converter {
           }
         }
 
-        if (slots <= 0) break;
+        if (slots <= 0 || this.shouldStop()) break;
       }
       if (busy > 0 && !backfill) log(`Skipped ${busy} multi-file book(s) already converting or awaiting outcome`);
-      if (blocked > 0 && !backfill) log(`Skipped ${blocked} multi-file book(s) with too many failures (edit them in Audiobookshelf to retry)`);
-      if (slots <= 0) break;
+      if (blocked > 0 && !backfill) log(`Skipped ${blocked} multi-file book(s) with too many failures or a changed length (see the earlier warnings)`);
+      if (slots <= 0 || this.shouldStop()) break;
     }
     return started;
   }
@@ -1035,7 +1176,7 @@ class Converter {
     let totalEmbedsStarted = 0;
     let embedsInFlight = [...this.pending.values()].filter((p) => p.embed).length;
     const canEmbed = () => config.embedMetadata && (config.dryRun || embedsInFlight < config.maxPendingEmbeds);
-    const hasCapacity = () => budget > 0 && (slots > 0 || canEmbed());
+    const hasCapacity = () => !this.shouldStop() && budget > 0 && (slots > 0 || canEmbed());
 
     for (const libraryId of config.libraryIds) {
       if (!hasCapacity()) break;
@@ -1051,31 +1192,26 @@ class Converter {
             this.noteSkipOnce(item, 'excluded', () => log(`Single-file skip: ${item.title} — EXCLUDE_TAG`));
             continue;
           }
-          if (this.isHeld(item, log, 'Single-file skip')) continue;
+          if (this.isHeld(item, log, 'Single-file skip') || this.isUnavailable(item, log, 'Single-file skip')) continue;
           if (this.scanCache.isCurrent(SINGLE_FILE, item.id, item.updatedAt)) {
             this.cachedSkips.push(item.title);
             continue;
           }
           if (this.isBusy(item.id, tasks)) continue;
           if (backfill && this.recentFailures.has(item.id)) continue;
-          if (this.failures.isBlocked(item.id, item.metadataKey, item.title)) {
+          if (await this.isStillDamaged(item, log) || this.failures.isBlocked(item.id, item.metadataKey, item.title)) {
             // Not cached: clearing the failure entry (or raising the limit)
             // must make the book eligible again, as for multi-file books.
             // The check is in memory and costs no budget; log once per version
-            this.noteSkipOnce(item, 'blocked', () => log(`Single-file skip: ${item.title} — too many failed attempts`));
+            this.noteSkipOnce(item, 'blocked', () => log(`Single-file skip: ${item.title} — ${this.failures.expectedLength(item.id) ? 'blocked, its length changed (see the earlier warning)' : 'too many failed attempts'}`));
             continue;
           }
           this.skipNoted.delete(item.id);
 
           budget--;
           checked++;
-          let details;
-          try {
-            details = await this.client.getItemDetails(item.id);
-          } catch (error) {
-            log(`Warning: failed to fetch "${item.title}", retrying next cycle: ${describeError(error)}`);
-            continue;
-          }
+          const details = await this.fetchForScan(item, log);
+          if (!details) continue;
           const files = details.files;
           if (files.length !== 1) {
             log(`Single-file skip: ${item.title} — item no longer has exactly one audio file`);
@@ -1117,7 +1253,7 @@ class Converter {
             }
             if (!canEmbed()) continue; // embed queue full, pick it up next cycle
             log(`${this.startVerb('Starting')} metadata embed${this.failures.attemptLabel(item.id)}: ${item.title} (differs in: ${differences.join(', ')})`);
-            if (await this.startEmbed(libraryId, item, differences)) {
+            if (await this.startEmbed(libraryId, item, differences, files)) {
               embedsInFlight++;
               embedsStarted++;
             }

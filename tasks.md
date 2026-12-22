@@ -216,3 +216,15 @@
 ## Configurable log heartbeat (Dec 2026)
 
 - [x] Env var, tests, docs
+
+## Boundary audit 3 (Dec 2026)
+
+- [x] Read ABS's merge, embed, scanner, watcher and permission code; list findings A-Q in plan.md
+- [x] `test/boundary.test.js` first: 23 of 25 tests fail on `main` (the other two guard existing behaviour)
+- [x] `media.js`, `converter.js`, `failures.js`: damage check for encodes and embeds, self-lifting block (A-C)
+- [x] Bitrate floor and env range (D); excluded files (E); inconclusive and overshot outcomes (F, G)
+- [x] Error classes, missing books, scan stop, per-page flush, odd fields (H-K)
+- [x] `index.js`: rechecks, queued hours opening, timer clamp, shutdown (L, M, O, P)
+- [x] `persist.js`, `notify.js`, `config.js` (N, O, Q)
+- [x] CONFIGURATION.md
+- [x] Verify: lint, 218 tests, mock-ABS run with Socket.IO (cut-off encode, hidden file, restart, SIGTERM)
