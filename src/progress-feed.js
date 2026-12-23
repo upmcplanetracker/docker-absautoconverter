@@ -2,6 +2,8 @@
 
 const { describeError } = require('./log');
 
+const RECONNECT_DELAY_MS = 5000;
+
 /**
  * Live task progress from Audiobookshelf.
  *
@@ -24,22 +26,28 @@ class ProgressFeed {
    *   onProgress: (itemId: string, progress: number) => void,
    *   onFinished?: (itemId: string, task: object) => void,
    *   onReconnected?: () => void,
+   *   onOutage?: () => void,
+   *   onRefused?: () => void,
    *   io?: Function,
    * }} options `onFinished` gets ABS's `task_finished` events (task JSON with
    *   `action`, `data.libraryItemId`, `isFailed`, `error`). `onReconnected`
    *   is called once logged in again after an outage: events sent meanwhile
-   *   are lost, and a restarted ABS has forgotten its tasks. `io` is
+   *   are lost, and a restarted ABS has forgotten its tasks. `onOutage` is
+   *   called when an outage begins, `onRefused` on `auth_failed`. `io` is
    *   socket.io-client's `io`, injectable for tests
    */
-  constructor({ domain, token, log, onProgress, onFinished, onReconnected, io }) {
+  constructor({ domain, token, log, onProgress, onFinished, onReconnected, onOutage, onRefused, io }) {
     this.domain = domain;
     this.token = token;
     this.log = log;
     this.onProgress = onProgress;
     this.onFinished = onFinished || (() => {});
     this.onReconnected = onReconnected || (() => {});
+    this.onOutage = onOutage || (() => {});
+    this.onRefused = onRefused || (() => {});
     this.io = io || require('socket.io-client').io;
     this.socket = null;
+    this.reconnectTimer = null;
     /** True while an outage has already been logged, so retries stay quiet */
     this.outageLogged = false;
     this.stopped = false;
@@ -56,12 +64,17 @@ class ProgressFeed {
     return { origin: url.origin, path: `${url.pathname.replace(/\/+$/, '')}/socket.io` };
   }
 
-  /** Connect and keep reconnecting (socket.io's backoff) until stop(). */
+  /**
+   * Connect and keep reconnecting (socket.io's backoff) until stop(), after
+   * which it can be started again.
+   */
   start() {
+    this.stopped = false;
+    this.connectedOnce = false;
     const { origin, path } = this.endpoint();
     const socket = this.io(origin, {
       path,
-      reconnectionDelay: 5000,
+      reconnectionDelay: RECONNECT_DELAY_MS,
       reconnectionDelayMax: 60000,
     });
     this.socket = socket;
@@ -82,18 +95,26 @@ class ProgressFeed {
       const reason = (data && data.message) || 'unknown reason';
       this.log(`WARNING: Live progress disabled: Audiobookshelf rejected the socket login (${reason}). Progress and BACKFILL_SLOTS need an API key that belongs to an admin user`);
       this.stop();
+      this.onRefused();
     });
 
     socket.on('connect_error', (error) => {
       if (this.outageLogged || this.stopped) return;
       this.outageLogged = true;
       this.log(`Live progress unavailable (${describeError(error)}), retrying in the background`);
+      this.onOutage();
     });
 
     socket.on('disconnect', (reason) => {
-      if (this.stopped || this.outageLogged || reason === 'io client disconnect') return;
+      if (this.stopped || reason === 'io client disconnect') return;
+      // The one case socket.io doesn't reconnect from by itself
+      if (reason === 'io server disconnect') {
+        this.reconnectTimer = setTimeout(() => { if (!this.stopped) socket.connect(); }, RECONNECT_DELAY_MS);
+      }
+      if (this.outageLogged) return;
       this.outageLogged = true;
       this.log(`Live progress connection lost (${reason}), reconnecting`);
+      this.onOutage();
     });
 
     socket.on('task_progress', (data) => {
@@ -112,6 +133,7 @@ class ProgressFeed {
   /** Close the connection and stop reconnecting. Safe to call repeatedly. */
   stop() {
     this.stopped = true;
+    clearTimeout(this.reconnectTimer);
     if (this.socket) this.socket.disconnect();
   }
 }

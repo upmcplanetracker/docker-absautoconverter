@@ -3,6 +3,12 @@
 const { loadJson, saveJsonAtomic } = require('./persist');
 
 /**
+ * Attempts per book that may be cut off by a restart without counting as a
+ * failure. Limited, because the book itself may be what brings ABS down.
+ */
+const MAX_INTERRUPTIONS = 3;
+
+/**
  * Tracks failed conversion/embed attempts per item.
  *
  * Each entry is `{ title, count, metadataKey }`. When the item's metadata in
@@ -12,6 +18,8 @@ const { loadJson, saveJsonAtomic } = require('./persist');
  * A damaged book's entry also has `expectedSec`, the length it had before.
  * It ignores metadata changes (ABS's own rescan rewrites metadata from tags)
  * and goes only when the caller finds the book restored and clears it.
+ *
+ * `interrupted` counts attempts cut off by a restart; see interrupt().
  *
  * With a persist path, state is loaded at startup and saved atomically
  * (temp file + rename) after every change.
@@ -28,7 +36,7 @@ class FailureTracker {
     this.readOnly = readOnly;
     this.maxFailures = maxFailures;
     this.log = log;
-    /** @type {Map<string, { title: string | null, count: number, metadataKey: string | null, expectedSec?: number }>} */
+    /** @type {Map<string, { title: string | null, count: number, metadataKey: string | null, expectedSec?: number, interrupted?: number }>} */
     this.entries = new Map();
     /** True after a failed save, so flush() retries it */
     this.dirty = false;
@@ -48,6 +56,7 @@ class FailureTracker {
       this.entries.set(itemId, {
         title: entry.title || null, count: entry.count, metadataKey: entry.metadataKey || null,
         ...(entry.expectedSec > 0 ? { expectedSec: entry.expectedSec } : {}),
+        ...(entry.interrupted > 0 ? { interrupted: entry.interrupted } : {}),
       });
     }
     this.log(`Loaded failure counts for ${this.entries.size} item(s) from ${this.path}`);
@@ -101,7 +110,10 @@ class FailureTracker {
   record(itemId, title, metadataKey, kind = 'Conversion') {
     const previous = this.entries.get(itemId);
     const count = (previous ? previous.count : 0) + 1;
-    this.entries.set(itemId, { title, count, metadataKey: metadataKey || (previous && previous.metadataKey) || null });
+    this.entries.set(itemId, {
+      title, count, metadataKey: metadataKey || (previous && previous.metadataKey) || null,
+      ...(previous && previous.interrupted ? { interrupted: previous.interrupted } : {}),
+    });
     if (count >= this.maxFailures) {
       const message = `${kind} failed for "${title}" (${count}/${this.maxFailures}) — item will be skipped until its metadata is edited in Audiobookshelf`;
       this.log(`WARNING: ${message}`);
@@ -110,6 +122,23 @@ class FailureTracker {
       this.log(`${kind} failed for "${title}" (${count}/${this.maxFailures})`);
     }
     this.save();
+  }
+
+  /**
+   * Note an attempt that a restart cut off, instead of record().
+   * @param {string} itemId
+   * @param {string} title
+   * @param {string | null} metadataKey
+   * @returns {boolean} false once MAX_INTERRUPTIONS are used up: record() it
+   */
+  interrupt(itemId, title, metadataKey) {
+    const previous = this.entries.get(itemId) || { count: 0 };
+    const interrupted = (previous.interrupted || 0) + 1;
+    if (interrupted > MAX_INTERRUPTIONS) return false;
+    this.entries.set(itemId, { ...previous, title, metadataKey: metadataKey || previous.metadataKey || null, interrupted });
+    this.log(`"${title}" was cut off by a restart, it will be retried (${interrupted}/${MAX_INTERRUPTIONS} not counted as a failure)`);
+    this.save();
+    return true;
   }
 
   /**
@@ -161,4 +190,4 @@ class FailureTracker {
   }
 }
 
-module.exports = { FailureTracker };
+module.exports = { FailureTracker, MAX_INTERRUPTIONS };

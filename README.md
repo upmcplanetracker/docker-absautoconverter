@@ -20,6 +20,8 @@ Both run the same hardened, non-root container. Mount a writable `/data` for the
 
 Set at least `DOMAIN` (your ABS URL), `LIBRARY_ID`, and an ABS **admin** API token in `TOKEN_FILE` (or `TOKEN`). By default it runs hourly at minute 20; set `BACKFILL_SLOTS=true` to keep the conversion slots full until the queue is empty.
 
+New books are left alone for 30 minutes after ABS adds them, so half-copied ones aren't converted and there is time to tag or fix them (`NEW_BOOK_HOLD_MINUTES`, `0` turns it off).
+
 ## Documentation
 
 See **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)** for how it works, every environment variable, how failures are handled, an example log and housekeeping.

@@ -47,7 +47,7 @@ ABS puts the finished file at `<book folder>/<folder name>.m4b` (for a file in t
 
 ## Holding new books
 
-`NEW_BOOK_HOLD_MINUTES=30` gives a newly added book 30 minutes before the converter touches it (no conversion, no metadata embed), so there is time to tag it `EXCLUDE_TAG` or fix its metadata. Default `0`: no hold.
+A newly added book is left alone for `NEW_BOOK_HOLD_MINUTES` (default `30`, `0` = no hold): no conversion, no metadata embed. That leaves time to finish copying it and to tag it `EXCLUDE_TAG` or fix its metadata. ABS must have seen all its files by then: if ABS can't watch the folder (e.g. NFS), schedule its library scan more often than the hold, or raise the hold.
 
 - The hold counts from when ABS added the book (its `addedAt`), so a restart doesn't reset it. A book ABS reports no add time for isn't held.
 - An `EXCLUDE_TAG` added during the hold wins: the book is never converted.
@@ -64,7 +64,13 @@ ABS puts the finished file at `<book folder>/<folder name>.m4b` (for a file in t
 
 ## Notifications
 
-Needs an [Apprise API](https://github.com/caronc/apprise-api) server the container can reach. Sent: the "All work finished" summary, each book that reaches `MAX_CONVERSION_FAILURES`, and each conversion or embed that fails the [length check](#length-check). Nothing is sent in a dry run. A send that can't have arrived (connection refused, 429, 502, 503) is tried twice more; otherwise a failed send only logs a warning.
+Needs an [Apprise API](https://github.com/caronc/apprise-api) server the container can reach. Sent: the "All work finished" summary, each book that reaches `MAX_CONVERSION_FAILURES`, each conversion or embed that fails the [length check](#length-check), and trouble reaching ABS:
+
+- **API token refused** (401/403, also a non-admin user's token): at once.
+- **ABS unreachable:** after 5 minutes without an answer, so an update or reboot stays quiet. With the live feed on, a lost connection starts the clock; otherwise the first cycle that fails does.
+- One more when it is over. Each outage is reported once; a restart of this container forgets what was reported.
+
+Nothing is sent in a dry run. A send that can't have arrived (connection refused, 429, 502, 503) is tried twice more; otherwise a failed send only logs a warning.
 
 - Targets in the request: `APPRISE_URL=http://apprise:8000/notify` plus `APPRISE_URLS` (or `APPRISE_URLS_FILE`, for a secret).
 - Config stored on the server: `APPRISE_URL=http://apprise:8000/notify/<key>`.
@@ -99,6 +105,8 @@ The two examples are the same container, setting for setting: read-only root wit
 
 The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_FILE` can't be written or is a directory, or if a state file exists but can't be read, instead of running without its saved state. Both examples restart it, so the error repeats in the log every 30 s or so until it's fixed.
 
+**One instance per `/data`.** Each state file has a `.lock` that its instance keeps refreshing. A second instance using the same file exits at startup with an error. After a kill or power loss the lock is left behind, and the next start waits up to 27 seconds to see that nobody owns it; a normal stop removes it. A dry run takes no lock, so it can run beside the real instance.
+
 **API token:** it must belong to an ABS **admin** user. Prefer `TOKEN_FILE` with a secret over `TOKEN`, and point `DOMAIN` at ABS's internal address (e.g. `http://audiobookshelf:80` on a shared network) rather than a public hostname.
 
 **Library IDs:** open the library in the ABS web UI (`/library/<id>/...`) or call `GET /api/libraries`.
@@ -129,7 +137,7 @@ The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_
 | `EMBED_METADATA` | `false` | Embed ABS metadata into single-file books whose tags differ |
 | `DO_NOT_MERGE_M4B` | `false` | Skip multi-file books that contain an `.m4b` part |
 | `EXCLUDE_TAG` | — | ABS tag(s), comma-separated, any case: books with one are never converted or embedded. See [Excluding books](#excluding-books) |
-| `NEW_BOOK_HOLD_MINUTES` | `0` | Leave a book alone for this many minutes after ABS added it, e.g. to tag it first. See [Holding new books](#holding-new-books) |
+| `NEW_BOOK_HOLD_MINUTES` | `30` | Leave a book alone for this many minutes after ABS added it, so it is fully copied and can be tagged first. `0` = off. See [Holding new books](#holding-new-books) |
 | `ENCODE_HOURS` | — (any hour) | Local hours in which new conversions may start, e.g. `1-7` or `22-6,12-14`. See [Encode hours](#encode-hours) |
 | `LOG_SKIPS` | `false` | Each scheduled cycle, also list the titles not rechecked because they are unchanged. The count is always logged; it covers the books the cycle reached, so it is lower when the slots or `SINGLE_FILE_CHECK_BUDGET` run out first. A book's skip reason is logged when it is first checked; books at the failure limit are not counted (see [Failures](#failures)) |
 | `LOG_HEARTBEAT_MINUTES` | `60` | Minutes without log output before a `Heartbeat:` line. `0` turns it off |
@@ -146,7 +154,7 @@ Every boolean setting accepts `true/1/yes/on` and `false/0/no/off`, in any case 
 
 ## Failures
 
-A book is skipped after `MAX_CONVERSION_FAILURES` failed attempts (no single `.m4b` afterwards, or a 4xx from ABS about the book), or at once when it fails the [length check](#length-check). Network errors, 5xx responses, access errors (401, 403, 429), 404 and ABS's "already processing" answer don't count. An access error, or three requests in a row without an answer, ends that cycle's scan. Books ABS marks missing or invalid (e.g. an unmounted share) are left alone. **To retry a skipped book, fix its metadata in ABS**: the count resets automatically (not for a book blocked by the length check, see there). Or stop the container, delete the book's entry from `failures.json` (or raise `MAX_CONVERSION_FAILURES`) and start it again; a running container rewrites the file from memory, so editing it live has no effect.
+A book is skipped after `MAX_CONVERSION_FAILURES` failed attempts (no single `.m4b` afterwards, or a 4xx from ABS about the book), or at once when it fails the [length check](#length-check). Network errors, 5xx responses, access errors (401, 403, 429), 404 and ABS's "already processing" answer don't count. Nor does work cut off by a restart of ABS or this container (files unchanged, no failure reported, live feed interrupted meanwhile), up to 3 times per book until it succeeds: after that it counts, since the book itself may be what brings ABS down. An access error, or three requests in a row without an answer, ends that cycle's scan. Books ABS marks missing or invalid (e.g. an unmounted share) are left alone. **To retry a skipped book, fix its metadata in ABS**: the count resets automatically (not for a book blocked by the length check, see there). Or stop the container, delete the book's entry from `failures.json` (or raise `MAX_CONVERSION_FAILURES`) and start it again; a running container rewrites the file from memory, so editing it live has no effect.
 
 With `SCAN_CACHE_PATH` set, every encode and embed is saved before it is requested, so a restart or crash at any point still checks its outcome instead of starting it again. A start request that gets no answer (timeout, 502 and up, including Cloudflare's 52x) is checked the same way; if nothing changed, the book is retried without counting a failure, unless ABS's live feed reported the task, which proves it ran. A live-feed event is matched to the kind of work pending (encode or embed), so another task on the same book can't end an encode early. While ABS is unreachable, outcome checks wait rather than give up. Without `SCAN_CACHE_PATH` or `FAILURE_PERSIST_PATH` a warning at startup says what a restart loses.
 

@@ -181,9 +181,9 @@ test('EXCLUDE_TAG: comma-separated, trimmed, lower-cased, de-duplicated', () => 
   assert.deepEqual(loadConfig({ ...base, EXCLUDE_TAG: ' No-Convert, keep ,no-convert,' }).config.excludeTags, ['no-convert', 'keep']);
 });
 
-test('NEW_BOOK_HOLD_MINUTES: default 0 (off), 0-10080', () => {
-  assert.equal(loadConfig(base).config.newBookHoldMinutes, 0);
-  assert.equal(loadConfig({ ...base, NEW_BOOK_HOLD_MINUTES: '30' }).config.newBookHoldMinutes, 30);
+test('NEW_BOOK_HOLD_MINUTES: default 30, 0 (off) to 10080', () => {
+  assert.equal(loadConfig(base).config.newBookHoldMinutes, 30);
+  assert.equal(loadConfig({ ...base, NEW_BOOK_HOLD_MINUTES: '0' }).config.newBookHoldMinutes, 0);
   for (const bad of ['10081', '-1', 'soon']) {
     assert.throws(() => loadConfig({ ...base, NEW_BOOK_HOLD_MINUTES: bad }), /NEW_BOOK_HOLD_MINUTES must be an integer between 0 and 10080/);
   }
