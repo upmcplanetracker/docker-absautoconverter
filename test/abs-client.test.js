@@ -43,7 +43,7 @@ test('listItems maps results and builds the base64 filter', async () => {
   assert.deepEqual({ ...items[0], metadataKey: undefined }, { id: 'li_1', title: 'A', updatedAt: 5, isFile: true, isMissing: false, metadataKey: undefined, tags: [], addedAt: null });
   assert.equal(items[0].metadataKey, metadataKey({ title: 'A' }));
   assert.equal(tracksFilter('multi'), 'tracks.bXVsdGk=');
-  assert.equal(requests[0].url, 'https://abs.example.com/api/libraries/lib%201/items?limit=100&page=2&filter=tracks.bXVsdGk%3D');
+  assert.equal(requests[0].url, 'https://abs.example.com/api/libraries/lib%201/items?limit=100&page=2&sort=addedAt&filter=tracks.bXVsdGk%3D');
 });
 
 test('getTasks splits encode and embed work', async () => {
@@ -129,9 +129,9 @@ test('redirects are not followed', () => {
 });
 
 test('listItemIds lists every item without a track filter or title requirement', async () => {
-  const { http, requests } = recordingHttp({ results: [{ id: 'a' }, { id: 'b', media: {} }, {}], total: 3 });
+  const { http, requests } = recordingHttp({ results: [{ id: 'a', path: '/lib/a' }, { id: 'b', media: {} }, {}], total: 3 });
   const result = await new AbsClient({}, http).listItemIds('lib 1', 0);
-  assert.deepEqual(result, { ids: ['a', 'b'], hasMore: false, total: 3 });
+  assert.deepEqual(result, { ids: ['a', 'b'], paths: ['/lib/a'], hasMore: false, total: 3 });
   assert.doesNotMatch(requests[0].url, /filter=/);
   assert.match(requests[0].url, /\/api\/libraries\/lib%201\/items\?/);
 });

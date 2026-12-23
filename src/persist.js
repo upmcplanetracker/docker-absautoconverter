@@ -8,8 +8,9 @@ const nodePath = require('path');
  *
  * Writes are atomic and durable: temp file, fsync, rename, fsync of the
  * directory, so neither a kill mid-write nor a power loss can leave a
- * truncated or empty file. A file that can't be parsed is moved aside to
- * `<path>.corrupt-<ts>` instead of being silently overwritten. A file that
+ * truncated or empty file. The save before the last is kept as `<path>.bak`.
+ * A file that can't be parsed (a hand edit gone wrong) is moved aside to
+ * `<path>.corrupt-<ts>` and replaced by that previous save. A file that
  * exists but can't be *read* (permissions, I/O error) is not touched: that
  * raises a PersistError, because starting with empty state would silently
  * redo work the file records.
@@ -32,12 +33,13 @@ class PersistError extends Error {
  * @param {string} reason why, for the log line
  * @param {(msg: string) => void} log
  * @param {string} label human-readable name used in log lines
+ * @param {string} [next] what happens now, for the log line
  */
-function moveAside(path, suffix, reason, log, label) {
+function moveAside(path, suffix, reason, log, label, next = 'starting fresh') {
   const aside = `${path}.${suffix}-${Date.now()}`;
   try {
     fs.renameSync(path, aside);
-    log(`WARNING: ${label} ${path} ${reason}; moved to ${aside} and starting fresh`);
+    log(`WARNING: ${label} ${path} ${reason}; moved to ${aside}, ${next}`);
   } catch (renameError) {
     throw new PersistError(`${label} ${path} ${reason} and could not be moved aside (${renameError.message}); mount its directory rather than the file, or remove it`);
   }
@@ -50,6 +52,7 @@ function moveAside(path, suffix, reason, log, label) {
  * @param {string} label human-readable name used in log lines (e.g. "failure file")
  * @returns {object | null} the parsed object, or null if there is no file,
  *   persistence is disabled, or the file was unparseable (and moved aside)
+ *   with no previous save to fall back to
  * @throws {PersistError} when the file exists but can't be read
  */
 function loadJson(path, log, label) {
@@ -62,12 +65,55 @@ function loadJson(path, log, label) {
     throw new PersistError(`${label} ${path} exists but can't be read (${error.message}); fix its permissions or remove it`);
   }
   try {
-    const data = JSON.parse(text);
-    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('not a JSON object');
-    return data;
+    return parseObject(text);
   } catch (error) {
-    moveAside(path, 'corrupt', `is unreadable (${error.message})`, log, label);
+    const previous = loadPrevious(path);
+    moveAside(path, 'corrupt', `is unreadable (${error.message})`, log, label, previous ? 'using the previous save' : undefined);
+    // Back in place at once: a missing file means "start fresh" next time
+    if (previous) saveJsonAtomic(path, previous, log, label);
+    return previous;
+  }
+}
+
+/**
+ * @param {string} text
+ * @returns {object}
+ * @throws {Error} when it isn't a JSON object
+ */
+function parseObject(text) {
+  const data = JSON.parse(text);
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('not a JSON object');
+  return data;
+}
+
+/**
+ * The save kept by keepPrevious(). At most one save behind, which only means
+ * judging the latest piece of work again.
+ * @param {string} path the state file, not the backup
+ * @returns {object | null} null when there is none or it is unusable too
+ */
+function loadPrevious(path) {
+  try {
+    return parseObject(fs.readFileSync(`${path}.bak`, 'utf8'));
+  } catch {
     return null;
+  }
+}
+
+/**
+ * Keep the current state file as `<path>.bak` before it is replaced. A hard
+ * link, so it costs no copy; filesystems without links get a copy. Best
+ * effort: a missing backup must not stop a save.
+ * @param {string} path
+ */
+function keepPrevious(path) {
+  const backup = `${path}.bak`;
+  try {
+    fs.rmSync(backup, { force: true });
+    fs.linkSync(path, backup);
+  } catch (error) {
+    if (error.code === 'ENOENT') return; // first save
+    try { fs.copyFileSync(path, backup); } catch { /* best effort */ }
   }
 }
 
@@ -115,7 +161,8 @@ function writeAll(fd, buffer) {
  * @param {(msg: string) => void} log
  * @param {string} label human-readable name used in log lines (e.g. "failure counts")
  * @param {{ durable?: boolean }} [options] durable (default true) fsyncs the
- *   data and the directory; turn it off for throwaway files on tmpfs
+ *   data and the directory and keeps the previous save as `<path>.bak`; turn
+ *   it off for throwaway files on tmpfs
  * @returns {boolean} true if the file was written
  */
 function saveJsonAtomic(path, data, log, label, { durable = true } = {}) {
@@ -128,6 +175,7 @@ function saveJsonAtomic(path, data, log, label, { durable = true } = {}) {
     if (durable) fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;
+    if (durable) keepPrevious(path);
     fs.renameSync(tmp, path);
     if (durable) syncDir(nodePath.dirname(path));
     return true;

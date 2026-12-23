@@ -130,10 +130,12 @@ function statusOf(error) {
 }
 
 /**
- * Statuses a reverse proxy answers with when it got no answer from ABS. The
- * request may still have reached ABS, so they mean "unknown", not "refused".
+ * True for a status a reverse proxy answers with when it got no answer from
+ * ABS: 502-504, and Cloudflare's 520-530. ABS itself sends no 5xx but 500.
+ * The request may still have reached ABS, so it means "unknown", not "refused".
+ * @param {number} status
  */
-const GATEWAY_STATUSES = new Set([502, 503, 504]);
+const isGatewayStatus = (status) => status >= 502;
 
 /** Network errors raised before the request was sent: ABS never saw it. */
 const NOT_SENT_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'ERR_INVALID_URL']);
@@ -142,13 +144,13 @@ const NOT_SENT_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOST
  * True when a start request (encode, embed) certainly did not start a job:
  * ABS itself answered with an error (3xx with redirects off, 4xx, or 500,
  * which ABS returns from its own checks), or the connection never opened.
- * Anything else (timeout, reset, 502-504) may have started it.
+ * Anything else (timeout, reset, gateway status) may have started it.
  * @param {unknown} error
  * @returns {boolean}
  */
 function wasRefused(error) {
   const status = statusOf(error);
-  if (typeof status === 'number') return !GATEWAY_STATUSES.has(status);
+  if (typeof status === 'number') return !isGatewayStatus(status);
   return !!error && NOT_SENT_CODES.has(error.code);
 }
 
@@ -199,7 +201,7 @@ function isTransient(error) {
   if (!error || typeof error !== 'object') return false;
   if (error.code === 'EBADRESPONSE') return true;
   const status = statusOf(error);
-  if (status !== undefined) return GATEWAY_STATUSES.has(status) || isAccessError(error);
+  if (status !== undefined) return isGatewayStatus(status) || isAccessError(error);
   return error.isAxiosError === true || typeof error.code === 'string';
 }
 

@@ -20,6 +20,8 @@ const TRANSIENT_PENDING_FIELDS = ['resolving', 'progressStep', 'checkAttempts'];
  * books would outlast the health check's cycle limit.
  */
 const MAX_UNANSWERED = 3;
+/** Books per cycle that pruning looks up to be sure they are gone */
+const MAX_PRUNE_LOOKUPS = 25;
 /** Clock skew between ABS and this host allowed for in a book's `addedAt` */
 const MAX_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
 /**
@@ -123,6 +125,15 @@ class Converter {
      * cycle, or null; index.js runs a cycle then
      */
     this.nextHoldEnd = null;
+    /**
+     * True if ABS didn't answer all of the last cycle, so it is worth
+     * repeating soon; not set when ABS refused access
+     */
+    this.incomplete = false;
+    /** Books not in LIBRARY_ID's libraries that ABS still has; never pruned */
+    this.keptUnlisted = new Set();
+    /** libraryId → paths of all its books, read at most once per cycle */
+    this.libraryPaths = new Map();
     this.restorePending();
   }
 
@@ -171,20 +182,25 @@ class Converter {
 
   /**
    * Run one cycle, then persist scan results. Never throws for expected API errors.
-   * @param {{ backfill?: boolean }} [options] `backfill`: only refill free slots
+   * @param {{ backfill?: boolean, outcomesOnly?: boolean }} [options]
+   *   `backfill`: only refill free slots; `outcomesOnly`: only judge work
+   *   started earlier, start nothing
    * @returns {Promise<boolean>} true if the cycle ended a batch (summary logged)
    */
-  async runCycle({ backfill = false } = {}) {
+  async runCycle({ backfill = false, outcomesOnly = false } = {}) {
+    const partial = backfill || outcomesOnly;
     this.cycleRunning = true;
     /** Titles this cycle skipped on the scan cache's word */
     this.cachedSkips = [];
     this.nextHoldEnd = null;
     this.scanHalted = false;
     this.unanswered = 0;
-    this.countChecks = !backfill;
-    if (!backfill) this.recentFailures.clear();
+    this.incomplete = false;
+    this.libraryPaths.clear();
+    this.countChecks = !partial;
+    if (!partial) this.recentFailures.clear();
     try {
-      await this.runCycleSteps(backfill);
+      await this.runCycleSteps(backfill, outcomesOnly);
     } finally {
       this.cycleRunning = false;
       this.countChecks = false;
@@ -204,18 +220,20 @@ class Converter {
     return Boolean(pending && !pending.embed);
   }
 
-  async runCycleSteps(backfill) {
+  async runCycleSteps(backfill, outcomesOnly) {
     await this.resolveLibraryLabels();
     let tasks;
     try {
       tasks = await this.client.getTasks();
     } catch (error) {
       this.log(`Could not read the Audiobookshelf task list (${describeError(error)}), skipping this cycle`);
+      this.noteIncomplete(error);
       return;
     }
 
     const { dryRun } = this.config;
     if (!dryRun) await this.processPending(tasks);
+    if (outcomesOnly) return;
 
     // ENCODE_HOURS: outside them no conversion starts; embeds and outcome checks go on
     const hours = this.config.encodeHours;
@@ -376,7 +394,7 @@ class Converter {
   async handleTaskFinished(itemId, task = {}, { deferSummary = false } = {}) {
     const pending = this.pending.get(itemId);
     // A dry run only observes; checking an outcome would rescan the item
-    if (this.config.dryRun || !pending || pending.resolving) return false;
+    if (this.config.dryRun || !pending) return false;
     if (typeof task.action === 'string') {
       // Another task naming the item (an embed started in the ABS UI, say)
       // says nothing about the work pending here: judging now would call a
@@ -394,6 +412,8 @@ class Converter {
       const what = pending.embed ? 'metadata embed' : 'encode';
       this.logFor(pending.libraryId)(`Audiobookshelf reported the ${what} of "${pending.title}" as failed${task.error ? `: ${task.error}` : ''}`);
     }
+    // A cycle is judging it already, with what was just noted above
+    if (pending.resolving) return false;
     try {
       if (pending.embed) await this.checkEmbedOutcome(itemId, pending);
       else await this.checkEncodeOutcome(itemId, pending);
@@ -541,6 +561,15 @@ class Converter {
   }
 
   /**
+   * Mark the cycle as worth repeating if `error` means ABS gave no answer.
+   * A refused key is refused again, so that doesn't count.
+   * @param {unknown} error
+   */
+  noteIncomplete(error) {
+    if (isTransient(error) && !isAccessError(error)) this.incomplete = true;
+  }
+
+  /**
    * Note whether ABS answered an item request, and end the scan when it
    * refuses access or left MAX_UNANSWERED in a row without a usable answer.
    * An odd body (EBADRESPONSE) is an answer: every item of a podcast library
@@ -555,6 +584,7 @@ class Converter {
     this.unanswered++;
     if (this.scanHalted || (!isAccessError(error) && this.unanswered < MAX_UNANSWERED)) return;
     this.scanHalted = true;
+    this.noteIncomplete(error);
     this.log(isAccessError(error)
       ? `WARNING: Audiobookshelf refused access (${describeError(error)}), ending this cycle's scan; the API key must belong to an admin user`
       : `Audiobookshelf is not answering (${describeError(error)}), ending this cycle's scan`);
@@ -589,17 +619,21 @@ class Converter {
   /**
    * An outcome check could not reach a usable answer. A transient error
    * (ABS unreachable, timeout, gateway error, odd body) just waits for the
-   * next cycle; a 404 means the item is gone; anything else counts towards
-   * MAX_OUTCOME_CHECKS.
+   * next cycle; a 404 means the item is gone, once confirmed; anything else
+   * counts towards MAX_OUTCOME_CHECKS.
    * @param {string} itemId
    * @param {object} pending
    * @param {'conversion' | 'metadata embed'} what
    * @param {string} step e.g. "rescan", for the log line
    * @param {unknown} error
    */
-  outcomeCheckFailed(itemId, pending, what, step, error) {
+  async outcomeCheckFailed(itemId, pending, what, step, error) {
     const log = this.logFor(pending.libraryId);
     if (isNotFound(error)) {
+      if (!await this.isGone(itemId)) {
+        log(`Warning: could not ${step} "${pending.title}" to check its ${what} (${describeError(error)}, but Audiobookshelf doesn't confirm the book is gone), checking again next cycle`);
+        return;
+      }
       log(`"${pending.title}" is no longer in Audiobookshelf, dropping its ${what} check`);
       for (const ns of [ENCODED, SINGLE_FILE, SKIPPED_M4B]) this.scanCache.delete(ns, itemId);
       this.failures.clear(itemId);
@@ -611,21 +645,49 @@ class Converter {
       return;
     }
     log(`Warning: failed to ${step} "${pending.title}" to check its ${what}: ${describeError(error)}`);
-    this.retryOutcomeCheck(itemId, pending, what);
+    this.retryOutcomeCheck(itemId, pending, what, { hold: true });
+  }
+
+  /**
+   * True if ABS itself says the item doesn't exist. A single 404 can come
+   * from a proxy whose route to ABS is down (Traefik answers 404 while the
+   * container restarts), so ABS must first answer a request only it can.
+   * @param {string} itemId
+   */
+  async isGone(itemId) {
+    try {
+      await this.client.getTasks();
+      return !await this.client.itemExists(itemId);
+    } catch {
+      return false;
+    }
   }
 
   /**
    * Count a failed outcome check; stop tracking after a few attempts. Only
    * scheduled cycles count: task_finished and backfill checks can come
    * seconds apart, while ABS's file watcher hides new files for about 10 s.
+   *
+   * `hold`: ABS shows nothing to judge, so the book may have lost audio.
+   * Giving up then blocks it until ABS shows its original length, which a
+   * good result has too: the next scan lifts the block by itself.
+   * @param {string} itemId
+   * @param {object} pending
+   * @param {'conversion' | 'metadata embed'} what
+   * @param {{ hold?: boolean }} [options]
    */
-  retryOutcomeCheck(itemId, pending, what) {
+  retryOutcomeCheck(itemId, pending, what, { hold = false } = {}) {
     if (!this.countChecks) return;
     pending.checkAttempts = (pending.checkAttempts || 0) + 1;
-    if (pending.checkAttempts >= MAX_OUTCOME_CHECKS) {
+    if (pending.checkAttempts < MAX_OUTCOME_CHECKS) return;
+    const expectedSec = pending.before && pending.before.durationSec;
+    if (hold && expectedSec > 0) {
+      this.failures.block(itemId, pending.title, expectedSec,
+        `[${this.libraryLabel(pending.libraryId)}] Could not determine the ${what} outcome for "${pending.title}": Audiobookshelf shows no usable audio files. Check that its files are there`);
+    } else {
       this.logFor(pending.libraryId)(`Warning: could not determine ${what} outcome for "${pending.title}", giving up`);
-      this.recordOutcome(itemId, 'unknown');
     }
+    this.recordOutcome(itemId, 'unknown');
   }
 
   async processPending(tasks) {
@@ -676,7 +738,7 @@ class Converter {
       await this.client.scanItem(itemId);
     } catch (error) {
       if (isNotFound(error) || isTransient(error)) {
-        this.outcomeCheckFailed(itemId, pending, 'conversion', 'rescan', error);
+        await this.outcomeCheckFailed(itemId, pending, 'conversion', 'rescan', error);
         return;
       }
       rescanned = false;
@@ -686,14 +748,14 @@ class Converter {
     try {
       details = await this.client.getItemDetails(itemId);
     } catch (error) {
-      this.outcomeCheckFailed(itemId, pending, 'conversion', 'fetch', error);
+      await this.outcomeCheckFailed(itemId, pending, 'conversion', 'fetch', error);
       return;
     }
 
     const files = details.files;
     if (files.length === 0) {
       this.logFor(pending.libraryId)(`Warning: "${pending.title}" shows no audio files, cannot determine conversion outcome yet`);
-      this.retryOutcomeCheck(itemId, pending, 'conversion');
+      this.retryOutcomeCheck(itemId, pending, 'conversion', { hold: true });
       return;
     }
 
@@ -810,7 +872,7 @@ class Converter {
       step = 'fetch';
       details = await this.client.getItemDetails(itemId);
     } catch (error) {
-      this.outcomeCheckFailed(itemId, pending, 'metadata embed', step, error);
+      await this.outcomeCheckFailed(itemId, pending, 'metadata embed', step, error);
       return;
     }
     // A cut-off embed leaves a truncated file, and its temp copy beside it
@@ -819,7 +881,7 @@ class Converter {
       return;
     }
     if (details.files.length !== 1) {
-      this.retryOutcomeCheck(itemId, pending, 'metadata embed');
+      this.retryOutcomeCheck(itemId, pending, 'metadata embed', { hold: details.files.length === 0 });
       return;
     }
 
@@ -1008,6 +1070,7 @@ class Converter {
         result = await this.client.listItems(libraryId, tracks, page);
       } catch (error) {
         log(`Error fetching ${tracks}-file items: ${describeError(error)}`);
+        this.noteIncomplete(error);
         return;
       }
       yield { page, items: result.items };
@@ -1020,7 +1083,7 @@ class Converter {
   // ------------------------------------------------------------------ prune
 
   /**
-   * Every item ID in a library, or null if the listing could not be
+   * Every item ID and path in a library, or null if the listing could not be
    * completed (an error, the page backstop, or the library changing while
    * it was paged): a partial list must never make books look deleted.
    *
@@ -1029,66 +1092,116 @@ class Converter {
    * the same one and the IDs must cover it.
    * @param {string} libraryId
    * @param {(msg: string) => void} log
-   * @returns {Promise<string[] | null>}
+   * @param {string} purpose for the log lines
+   * @returns {Promise<{ ids: string[], paths: Set<string> } | null>}
    */
-  async listAllItemIds(libraryId, log) {
+  async listAllItems(libraryId, log, purpose) {
     const ids = new Set();
+    const paths = new Set();
     let total;
     for (let page = 0; page < MAX_PAGES; page++) {
       let result;
       try {
         result = await this.client.listItemIds(libraryId, page);
       } catch (error) {
-        log(`Warning: could not list the library to prune deleted books (${describeError(error)}), trying next cycle`);
+        log(`Warning: could not list the library to ${purpose} (${describeError(error)}), trying next cycle`);
         return null;
       }
       const pageTotal = typeof result.total === 'number' ? result.total : null;
       if (page === 0) total = pageTotal;
       else if (pageTotal !== total) {
-        log('Library changed while listing it to prune deleted books, trying next cycle');
+        log(`Library changed while listing it to ${purpose}, trying next cycle`);
         return null;
       }
       for (const id of result.ids) ids.add(id);
+      for (const path of result.paths || []) paths.add(path);
       if (!result.hasMore) {
         if (total != null && ids.size < total) {
-          log(`Listed ${ids.size} of ${total} books while pruning deleted books, trying next cycle`);
+          log(`Listed ${ids.size} of ${total} books to ${purpose}, trying next cycle`);
           return null;
         }
-        return [...ids];
+        return { ids: [...ids], paths };
       }
     }
-    log(`Warning: stopped after ${MAX_PAGES} pages while pruning deleted books; is Audiobookshelf ignoring the page parameter?`);
+    log(`Warning: stopped after ${MAX_PAGES} pages listing the library to ${purpose}; is Audiobookshelf ignoring the page parameter?`);
     return null;
   }
 
   /**
-   * PRUNE_DELETED: forget cache and failure entries for books that are no
-   * longer in any configured library. Runs at the end of every cycle (a few
-   * list requests); skipped whenever the full listing couldn't be read, when
-   * it came back empty (more likely a glitch than a library with no books),
-   * and for books with work in flight, whose outcome checks clean up after
-   * themselves. Entries for books ABS only marks as missing stay: those
-   * books are still listed.
+   * PRUNE_DELETED: forget cache and failure entries for books deleted from
+   * ABS. Runs at the end of every cycle (a few list requests); skipped
+   * whenever the full listing couldn't be read, when it came back empty (more
+   * likely a glitch than a library with no books), and for books with work in
+   * flight, whose outcome checks clean up after themselves. Entries for books
+   * ABS only marks as missing stay: those books are still listed.
+   *
+   * Not being listed isn't proof: the library may have been taken out of
+   * LIBRARY_ID, and forgetting a book blocked for lost audio would convert
+   * what is left once the library is back. So ABS is asked about each such
+   * book, up to MAX_PRUNE_LOOKUPS per cycle, and only a 404 forgets it.
    * @returns {Promise<number>} books forgotten
    */
   async pruneDeleted() {
     if (!this.config.pruneDeleted) return 0;
     const live = new Set();
     for (const libraryId of this.config.libraryIds) {
-      const ids = await this.listAllItemIds(libraryId, this.logFor(libraryId));
-      if (!ids) return 0;
-      for (const id of ids) live.add(id);
+      const listed = await this.listAllItems(libraryId, this.logFor(libraryId), 'prune deleted books');
+      if (!listed) return 0;
+      for (const id of listed.ids) live.add(id);
     }
     if (live.size === 0) return 0;
 
     const known = new Set([...this.failures.entries.keys()]);
     for (const ns of PRUNABLE) for (const [id] of this.scanCache.entries(ns)) known.add(id);
-    const stale = [...known].filter((id) => !live.has(id) && !this.pending.has(id));
-    for (const id of stale) {
+    const unlisted = [...known].filter((id) => !live.has(id) && !this.pending.has(id) && !this.keptUnlisted.has(id));
+    let pruned = 0;
+    for (const id of unlisted.slice(0, MAX_PRUNE_LOOKUPS)) {
+      if (this.stopping) break;
+      try {
+        if (await this.client.itemExists(id)) {
+          this.keptUnlisted.add(id);
+          continue;
+        }
+      } catch (error) {
+        this.log(`Warning: could not look up a book to prune (${describeError(error)}), trying next cycle`);
+        break;
+      }
       for (const ns of PRUNABLE) this.scanCache.delete(ns, id);
       this.failures.clear(id);
+      pruned++;
     }
-    return stale.length;
+    return pruned;
+  }
+
+  // ------------------------------------------------- files ABS would overwrite
+
+  /**
+   * Whether encoding this book would make ABS overwrite a file that isn't
+   * part of it. ABS renames the finished m4b into place without looking:
+   * a file of that name the encode leaves out (excluded in ABS, say), or for
+   * a file in the library root another book, would be gone without a backup.
+   * Logged once per version.
+   * @param {string} libraryId
+   * @param {{ id: string, title: string, isFile: boolean, updatedAt: number | string | null }} item
+   * @param {{ files: Array<{ path: string | null }>, targetPath?: string | null, overwrites?: string | null }} details
+   * @param {(msg: string) => void} log
+   * @returns {Promise<boolean>} also true when the library couldn't be listed
+   */
+  async wouldOverwrite(libraryId, item, details, log) {
+    const { targetPath } = details;
+    let victim = details.overwrites || null;
+    if (!victim && item.isFile && targetPath && !details.files.some((f) => f.path === targetPath)) {
+      if (!this.libraryPaths.has(libraryId)) {
+        this.libraryPaths.set(libraryId, await this.listAllItems(libraryId, log, 'check for files an encode would overwrite'));
+      }
+      const listed = this.libraryPaths.get(libraryId);
+      if (!listed) return true;
+      if (listed.paths.has(targetPath)) victim = targetPath;
+    }
+    if (!victim) return false;
+    this.noteSkipOnce({ id: `overwrite:${item.id}`, updatedAt: item.updatedAt }, 'overwrite',
+      () => log(`WARNING: not converting "${item.title}": Audiobookshelf would overwrite ${victim}, which is not part of this conversion; rename or remove that file`));
+    return true;
   }
 
   // -------------------------------------------------------------- multi-file
@@ -1139,6 +1252,8 @@ class Converter {
             this.scanCache.set(SKIPPED_M4B, item.id, item.updatedAt);
             continue;
           }
+
+          if (await this.wouldOverwrite(libraryId, item, details, log)) continue;
 
           const sourceKbps = media.sourceKbpsOf(files);
           const kbps = media.multiFileBitrate(this.config, sourceKbps);
@@ -1232,6 +1347,7 @@ class Converter {
 
           if (decision.convert) {
             if (slots <= 0) continue; // no free slot, pick it up next cycle
+            if (await this.wouldOverwrite(libraryId, item, details, log)) continue;
             const kbps = media.singleFileBitrate(config, file.bitrateKbps);
             const totalSize = media.describeTotalSize(files) || 'size unknown';
             log(`${this.startVerb('Starting')} single-file conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${codec} @ ${sourceText}, ${totalSize} -> ${this.describeTarget(kbps)})`);

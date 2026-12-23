@@ -6,9 +6,10 @@ const { AbsClient } = require('./src/abs-client');
 const { FailureTracker } = require('./src/failures');
 const { ScanCache, scanFingerprint } = require('./src/scan-cache');
 const { ProgressFeed } = require('./src/progress-feed');
+const { CycleRetry } = require('./src/cycle-retry');
 const { Converter } = require('./src/converter');
 const { createNotifier } = require('./src/notify');
-const { log, msSinceLastLog, heartbeatMessage, formatTimestamp, describeError } = require('./src/log');
+const { log, msSinceLastLog, heartbeatMessage, formatTimestamp, formatDuration, describeError } = require('./src/log');
 const { saveJsonAtomic, assertWritable, PersistError } = require('./src/persist');
 
 const HEARTBEAT_INTERVAL_MS = 30 * 1000;
@@ -17,6 +18,12 @@ const SHUTDOWN_GRACE_MS = 20 * 1000;
 const HOLD_ENDED = 'hold ended';
 /** runCycle() reason for an ENCODE_HOURS range opening */
 const HOURS_OPENED = 'encode hours opened';
+/** runCycle() reasons that run only part of a cycle → Converter.runCycle() options */
+const PARTIAL_CYCLES = {
+  backfill: { backfill: true },
+  // Judge work started before a restart or an outage, start nothing
+  resume: { outcomesOnly: true },
+};
 /**
  * Waits before looking again at an outcome that couldn't be judged when ABS
  * reported the task finished. ABS's file watcher hides a just-written file
@@ -87,9 +94,12 @@ const progressFeed = config.logProgress || config.backfillSlots
     // isn't deferred to the next cron cycle; after the batch summary, say
     // when the next cycle runs
     onFinished: (itemId, finishedTask) => resolveFinished(itemId, finishedTask),
+    // Finished events were missed, or ABS restarted and its encodes are gone
+    onReconnected: () => { if (!retry.runNow()) resumePending(); },
   })
   : null;
-if (progressFeed) progressFeed.start();
+/** Repeats a cycle that ABS didn't answer */
+const retry = new CycleRetry({ run: runCycle });
 
 /**
  * Judge a finished task, refill its slot (BACKFILL_SLOTS), and look again
@@ -125,8 +135,8 @@ let cycleStartedMono = null;
 /** Promise of the running cycle, so shutdown can wait for it. */
 let currentCycle = null;
 let shuttingDown = false;
-/** An encode finished while a cycle was running; backfill once it ends */
-let backfillWanted = false;
+/** Partial cycle (PARTIAL_CYCLES) that came due while a cycle was running; run once it ends */
+let partialWanted = null;
 /** Reason of a one-off run (hold ended, hours opened) that came due while a cycle was running; run once it ends */
 let queuedReason = null;
 /** One-shot timer for the earliest hold end, and that end (ms) */
@@ -140,10 +150,11 @@ let holdTimerAt = null;
  */
 function runCycle(reason) {
   if (shuttingDown) return Promise.resolve();
-  const backfill = reason === 'backfill';
+  const partial = PARTIAL_CYCLES[reason] ? reason : null;
   if (currentCycle) {
-    if (backfill) {
-      backfillWanted = true;
+    if (partial) {
+      // A backfill judges outcomes too
+      if (partialWanted !== 'backfill') partialWanted = partial;
       return currentCycle;
     }
     // Neither comes round again soon: skipping one could cost a whole night's hours
@@ -156,10 +167,17 @@ function runCycle(reason) {
   }
   cycleStartedAt = new Date();
   cycleStartedMono = monotonicMs();
-  currentCycle = converter.runCycle({ backfill })
+  currentCycle = converter.runCycle(PARTIAL_CYCLES[reason])
     .then((batchDone) => {
+      if (shuttingDown) return;
       scheduleHoldEnd();
-      if (!backfill || batchDone) logNextRun();
+      if (converter.incomplete) {
+        const waitMs = retry.incomplete(partial);
+        if (waitMs !== null) log(`Trying again in ${formatDuration(waitMs)}`);
+      } else {
+        retry.complete(partial);
+      }
+      if (!partial || batchDone) logNextRun();
     })
     .catch((error) => log(`Unhandled error in conversion cycle: ${describeError(error)}`))
     .finally(() => {
@@ -167,13 +185,23 @@ function runCycle(reason) {
       cycleStartedMono = null;
       currentCycle = null;
       writeHeartbeat();
-      // A full cycle also refills slots, so it covers a wanted backfill
-      const next = queuedReason || (backfillWanted ? 'backfill' : null);
+      // A full cycle covers a wanted partial one
+      const next = queuedReason || partialWanted;
       queuedReason = null;
-      backfillWanted = false;
+      partialWanted = null;
       if (next) runCycle(next);
     });
   return currentCycle;
+}
+
+/**
+ * Judge work that was in flight before a restart or an outage now, not at
+ * the next scheduled run, which can be hours away. With BACKFILL_SLOTS its
+ * finished event would also have refilled the slots, so do that too.
+ */
+function resumePending() {
+  if (config.dryRun || converter.pending.size === 0) return;
+  runCycle(config.backfillSlots ? 'backfill' : 'resume');
 }
 
 /**
@@ -238,11 +266,11 @@ const windowTasks = config.encodeHours
 log('Scheduler started');
 
 /**
- * Earliest of the schedule, any ENCODE_HOURS opening and a hold ending.
+ * Earliest of the schedule, any ENCODE_HOURS opening, a hold ending and a retry.
  * @returns {Date | null}
  */
 function nextRunAt() {
-  return [...[task, ...windowTasks].map((t) => t.getNextRun()), holdTimerAt ? new Date(holdTimerAt + 1000) : null].filter(Boolean)
+  return [...[task, ...windowTasks].map((t) => t.getNextRun()), holdTimerAt ? new Date(holdTimerAt + 1000) : null, retry.at ? new Date(retry.at) : null].filter(Boolean)
     .reduce((earliest, d) => (!earliest || d < earliest ? d : earliest), null);
 }
 
@@ -260,7 +288,9 @@ function logQuietHeartbeat() {
   const runningMs = cycleStartedMono === null ? null : monotonicMs() - cycleStartedMono;
   log(heartbeatMessage({ now: new Date(), next: nextRunAt(), runningMs }));
 }
+if (progressFeed) progressFeed.start();
 if (config.runOnStart) runCycle('startup');
+else resumePending();
 
 /**
  * Stop scheduling and starting work, give a running cycle and unsent
@@ -278,6 +308,7 @@ async function shutdown(signal) {
   task.stop();
   for (const windowTask of windowTasks) windowTask.stop();
   clearTimeout(holdTimer);
+  retry.stop();
   clearInterval(heartbeat);
   if (progressFeed) progressFeed.stop();
   const timeout = new Promise((resolve) => setTimeout(resolve, SHUTDOWN_GRACE_MS));

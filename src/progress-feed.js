@@ -23,17 +23,21 @@ class ProgressFeed {
    *   log: (msg: string) => void,
    *   onProgress: (itemId: string, progress: number) => void,
    *   onFinished?: (itemId: string, task: object) => void,
+   *   onReconnected?: () => void,
    *   io?: Function,
    * }} options `onFinished` gets ABS's `task_finished` events (task JSON with
-   *   `action`, `data.libraryItemId`, `isFailed`, `error`); `io` is
+   *   `action`, `data.libraryItemId`, `isFailed`, `error`). `onReconnected`
+   *   is called once logged in again after an outage: events sent meanwhile
+   *   are lost, and a restarted ABS has forgotten its tasks. `io` is
    *   socket.io-client's `io`, injectable for tests
    */
-  constructor({ domain, token, log, onProgress, onFinished, io }) {
+  constructor({ domain, token, log, onProgress, onFinished, onReconnected, io }) {
     this.domain = domain;
     this.token = token;
     this.log = log;
     this.onProgress = onProgress;
     this.onFinished = onFinished || (() => {});
+    this.onReconnected = onReconnected || (() => {});
     this.io = io || require('socket.io-client').io;
     this.socket = null;
     /** True while an outage has already been logged, so retries stay quiet */
@@ -68,8 +72,10 @@ class ProgressFeed {
       if (this.outageLogged || !this.connectedOnce) {
         this.log('Live progress: connected to Audiobookshelf');
       }
+      const wasOut = this.outageLogged;
       this.connectedOnce = true;
       this.outageLogged = false;
+      if (wasOut) this.onReconnected();
     });
 
     socket.on('auth_failed', (data) => {

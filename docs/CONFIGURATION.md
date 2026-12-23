@@ -12,6 +12,11 @@ On a cron schedule (default: hourly at minute 20), each cycle:
 
 Only one cycle runs at a time. Encodes run inside ABS, so stopping the container never interrupts one. With `LOG_PROGRESS`, a finished encode or embed is checked as soon as ABS reports it, not at the next cycle, and again after 15 and 60 seconds if ABS can't show the new file yet.
 
+Outages don't wait for the next scheduled run either:
+
+- A cycle ABS didn't answer (restarting, not up yet after a reboot) is repeated after 1, 5 and 15 minutes, and as soon as the live feed reconnects.
+- Work in flight is checked at startup and when the live feed reconnects, even with `RUN_ON_START=false`. With `BACKFILL_SLOTS`, free slots are refilled at the same time.
+
 After `LOG_HEARTBEAT_MINUTES` (default 60, `0` = off) with no log output, a heartbeat line shows that the container is alive: whether it is idle or how long the current cycle has run, and the next scheduled check with the time left until it (see [Example log](#example-log)).
 
 ## Dry run
@@ -28,8 +33,13 @@ ABS moves the parts of a book to its cache and writes the new `.m4b` over the fi
 - The block lifts by itself once ABS shows the book at its original length again (rescan it after restoring). Editing metadata doesn't lift it. If the new length is right (you replaced the files yourself), stop the container and delete the book's entry from `failures.json`.
 - Set `FAILURE_PERSIST_PATH`, or a restart forgets the block.
 - The batch summary counts it as "with the wrong length".
+- If ABS shows no usable audio files for a book in three scheduled checks, the book is blocked the same way until its original length is back.
 
 If ABS doesn't report a length for every file, a finished encode isn't checked. One that failed or was cut off is then judged by the number of files, and that block lifts when the metadata is edited.
+
+## Files an encode would overwrite
+
+ABS puts the finished file at `<book folder>/<folder name>.m4b` (for a file in the library root: same name, `.m4b`) without checking whether that name is taken, and backs up only the files it encodes. A book is therefore not converted, with a `WARNING`, when that name belongs to a file you excluded in ABS, a file ABS can't use as audio, or another book in the library root. Rename or remove that file, then rescan the book in ABS.
 
 ## Excluding books
 
@@ -67,7 +77,7 @@ By default, slots are filled only when a cycle runs: with 5 slots and 9 books to
 
 - The schedule still finds new books; backfill only starts after an encode begun by this converter finishes.
 - A book that fails is not retried by backfill, only by the next scheduled run.
-- It uses ABS's Socket.IO feed (admin API key), even with `LOG_PROGRESS=false`. If an event is missed, the next scheduled run fills the slots.
+- It uses ABS's Socket.IO feed (admin API key), even with `LOG_PROGRESS=false`. If the connection drops, the slots are refilled when it is back.
 - ABS stays busy until the queue is empty, which matters on a first run over a large library.
 
 ## Running
@@ -97,9 +107,9 @@ The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_
 
 | Variable | Default | Description |
 |---|---|---|
-| `DOMAIN` | **required** | ABS URL, e.g. `http://audiobookshelf:80`. Redirects are not followed, so use the final URL |
+| `DOMAIN` | **required** | ABS URL, e.g. `http://audiobookshelf:80`. Redirects are not followed, so use the final URL. No `user:password@`, `?` or `#` |
 | `LIBRARY_ID` | **required** | Library ID(s), comma-separated |
-| `TOKEN` / `TOKEN_FILE` | **required** (one) | ABS admin API token, or a path to a file containing it |
+| `TOKEN` / `TOKEN_FILE` | **required** (one) | ABS admin API token, or a path to a file containing it. The bare token: no quotes, no `Bearer ` |
 | `MAX_PARALLEL_CONVERSIONS` | `5` | Max concurrent encodes, including ones already running in ABS |
 | `BACKFILL_SLOTS` | `false` | Refill a slot as soon as an encode finishes, instead of waiting for the next cycle. See [Backfill](#backfill) |
 | `DRY_RUN` | `false` | Only log what would be converted or embedded. See [Dry run](#dry-run) |
@@ -124,8 +134,8 @@ The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_
 | `LOG_SKIPS` | `false` | Each scheduled cycle, also list the titles not rechecked because they are unchanged. The count is always logged; it covers the books the cycle reached, so it is lower when the slots or `SINGLE_FILE_CHECK_BUDGET` run out first. A book's skip reason is logged when it is first checked; books at the failure limit are not counted (see [Failures](#failures)) |
 | `LOG_HEARTBEAT_MINUTES` | `60` | Minutes without log output before a `Heartbeat:` line. `0` turns it off |
 | `LOG_PROGRESS` | `true` | Log live progress and completions via ABS's Socket.IO feed |
-| `PRUNE_DELETED` | `true` | At the end of every cycle, forget cache and failure entries for books no longer in ABS (a few list requests; reported in the cycle summary). Books ABS only marks as missing are still listed, so they are kept. Skipped for that cycle when a listing fails, comes back empty, or the library changes while it is listed. Removing a library from `LIBRARY_ID` also forgets its books |
-| `HTTP_TIMEOUT_MS` | `30000` | Timeout for each ABS API request (max `2147483647`) |
+| `PRUNE_DELETED` | `true` | At the end of every cycle, forget cache and failure entries for books deleted from ABS (a few list requests, plus a lookup of each unlisted book, 25 per cycle; reported in the cycle summary). Books ABS only marks as missing are still listed, so they are kept. Skipped for that cycle when a listing fails, comes back empty, or the library changes while it is listed. Books of a library removed from `LIBRARY_ID` are kept, blocks included |
+| `HTTP_TIMEOUT_MS` | `30000` | Time limit for each ABS API request, including the whole answer (max `2147483647`) |
 | `SINGLE_FILE_CHECK_BUDGET` | `500` | Max single-file books inspected per cycle |
 | `MAX_PENDING_EMBEDS` | `10` | Max metadata embeds queued in ABS at once |
 | `HEALTH_MAX_CYCLE_MINUTES` | `180` | Health check fails if a cycle runs longer than this |
@@ -138,7 +148,7 @@ Every boolean setting accepts `true/1/yes/on` and `false/0/no/off`, in any case 
 
 A book is skipped after `MAX_CONVERSION_FAILURES` failed attempts (no single `.m4b` afterwards, or a 4xx from ABS about the book), or at once when it fails the [length check](#length-check). Network errors, 5xx responses, access errors (401, 403, 429), 404 and ABS's "already processing" answer don't count. An access error, or three requests in a row without an answer, ends that cycle's scan. Books ABS marks missing or invalid (e.g. an unmounted share) are left alone. **To retry a skipped book, fix its metadata in ABS**: the count resets automatically (not for a book blocked by the length check, see there). Or stop the container, delete the book's entry from `failures.json` (or raise `MAX_CONVERSION_FAILURES`) and start it again; a running container rewrites the file from memory, so editing it live has no effect.
 
-With `SCAN_CACHE_PATH` set, every encode and embed is saved before it is requested, so a restart or crash at any point still checks its outcome instead of starting it again. A start request that gets no answer (timeout, 502-504) is checked the same way; if nothing changed, the book is retried without counting a failure, unless ABS's live feed reported the task, which proves it ran. A live-feed event is matched to the kind of work pending (encode or embed), so another task on the same book can't end an encode early. While ABS is unreachable, outcome checks wait rather than give up.
+With `SCAN_CACHE_PATH` set, every encode and embed is saved before it is requested, so a restart or crash at any point still checks its outcome instead of starting it again. A start request that gets no answer (timeout, 502 and up, including Cloudflare's 52x) is checked the same way; if nothing changed, the book is retried without counting a failure, unless ABS's live feed reported the task, which proves it ran. A live-feed event is matched to the kind of work pending (encode or embed), so another task on the same book can't end an encode early. While ABS is unreachable, outcome checks wait rather than give up. Without `SCAN_CACHE_PATH` or `FAILURE_PERSIST_PATH` a warning at startup says what a restart loses.
 
 ## Example log
 
@@ -163,7 +173,7 @@ WARNING: [Audiobooks ed02e785] Conversion of "Dracula" has the wrong length: 15h
 
 ## Housekeeping
 
-`CONVERSION_LOG_PATH` grows forever (~1 KB per entry); truncate or delete it any time, or rotate it with `logrotate` and `copytruncate`. Container logs: Compose rotates them (`max-size`/`max-file`), Podman's journal rotates itself. Deleting `scan-cache.json` makes every book get rechecked and forgets in-flight work. A release that changes what the cache records rechecks every book once after the upgrade (the log says so); records of encoded books and in-flight work are kept. `*.corrupt-<timestamp>` (unparseable) and `*.unsupported-<timestamp>` (scan cache from another release, e.g. after a downgrade) files are state files moved aside at startup and can be deleted, as can a `*.tmp` left by a save that failed (e.g. a full disk; the previous file is kept intact).
+`CONVERSION_LOG_PATH` grows forever (~1 KB per entry); truncate or delete it any time, or rotate it with `logrotate` and `copytruncate`. Container logs: Compose rotates them (`max-size`/`max-file`), Podman's journal rotates itself. Deleting `scan-cache.json` makes every book get rechecked and forgets in-flight work. A release that changes what the cache records rechecks every book once after the upgrade (the log says so); records of encoded books and in-flight work are kept. Each state file has a `.bak`, the save before the last: if the file can't be parsed at startup (say, a typo while editing `failures.json`), the `.bak` is used instead and the log says so. `*.corrupt-<timestamp>` (unparseable) and `*.unsupported-<timestamp>` (scan cache from another release, e.g. after a downgrade) files are state files moved aside at startup and can be deleted, as can a `*.tmp` left by a save that failed (e.g. a full disk; the previous file is kept intact).
 
 ## Development
 

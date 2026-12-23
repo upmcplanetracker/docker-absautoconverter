@@ -35,7 +35,8 @@ src/failures.js       FailureTracker (persisted, auto-reset on metadata change)
 src/scan-cache.js     ScanCache (needs-nothing, encoded, pending encodes/embeds)
 src/media.js          pure helpers: bitrate choice, tag diff, sizes, outcome evaluation
 src/converter.js      Converter: one cycle = outcomes, multi-file, single-file, prune
-src/progress-feed.js  ABS Socket.IO feed: task_progress, task_finished
+src/progress-feed.js  ABS Socket.IO feed: task_progress, task_finished, reconnects
+src/cycle-retry.js    repeats cycles ABS didn't answer
 src/notify.js         Apprise API notifications
 src/encode-hours.js   ENCODE_HOURS parsing and window checks
 test/*.test.js        node:test unit tests
@@ -523,3 +524,30 @@ just-written file from rescans for 10 s. Rescans rewrite metadata from tags.
 - Two instances sharing one `/data` overwrite each other's state. Not guarded.
 - `TOKEN_FILE` is read once: a rotated key needs a restart (each cycle logs the 401).
 - DST: an `ENCODE_HOURS` range opening in the skipped spring hour gets no opening run that day; scheduled runs inside the range still work.
+
+## Boundary audit 4 (Dec 2026)
+
+Fourth pass, against Audiobookshelf 3.0.1's source (a77c777). Every row has a
+test in `test/boundary4.test.js` that fails on `main` (bbc71f0).
+
+| # | Boundary | Problem | Effect | Fix |
+|---|----------|---------|--------|-----|
+| A | API response | Only 502-504 counted as "no answer". Cloudflare answers 520-530 when the tunnel or origin drops | A start answered 524 was untracked although ABS runs it: **no length check**, possible second encode. Three checks answered 530 gave up on the outcome | Every status from 502 up is a gateway status; ABS itself only sends 500 |
+| B | Network | axios's timeout runs only while no data arrives | A body that trickles in blocks all cycles until the health check kills the container (3 h) | Deadline on the whole request |
+| C | API response | Giving up on a book that shows no audio files forgot its length | **Silent loss**: when some files come back, what is left is encoded as if whole | Blocked until the original length is back; lifts by itself |
+| D | API response | Any 404 dropped the pending check, `encoded` record and failures. Traefik answers 404 while the ABS container restarts | Damage unnoticed, block lifted | ABS must answer `/api/tasks` and then 404 the item again |
+| E | Env / state | Pruning forgot every book not listed, so also those of a library taken out of `LIBRARY_ID` | **Silent loss**: a blocked, damaged book is encoded once the library is back | Each unlisted book is looked up; only a 404 forgets it |
+| F | API paging | No `sort`, so ABS leaves the page order to SQLite | Books can repeat or go missing between pages | `sort=addedAt` |
+| G | ABS file I/O | ABS renames the m4b over whatever has its name and backs up only the encoded files | **Silent loss** of an m4b excluded in ABS, or of another book in the library root (`X.mp3` over `X.m4b`) | Not started; warning |
+| H | File I/O | A state file that can't be parsed meant starting empty. Editing `failures.json` by hand is documented | One stray comma forgets every block and all work in flight | Previous save kept as `.bak` and used |
+| I | Env | `user:pass@` in `DOMAIN` makes axios send Basic auth *instead of* the token, and is logged; a token with quotes, `Bearer ` or a line break was accepted; missing state paths were only an info line | Every request 401, password in the log; restart loses blocks | Startup errors that don't echo the value; warnings |
+| J | Socket / timing | A failure event during a running check was dropped | Error text lost; library-root books "unknown" instead of failed | Noted before the "already checking" test |
+| K | Restart / network | A cycle ABS didn't answer waited for the next scheduled run | Reboot or ABS update at the wrong minute costs up to a whole `CRON_SETTING` interval | Repeated after 1, 5, 15 min and on reconnect (`src/cycle-retry.js`) |
+| L | Restart | Events are lost while ABS or this container restarts, and ABS forgets its tasks | Work in flight unjudged, and the `BACKFILL_SLOTS` chain dead, until the next scheduled run | Checked at startup and on reconnect |
+
+### Checked and left as is
+
+- ABS's view of a book can be older than the disk: a folder scanned half-copied (shares without inotify) is merged half, and later parts are then merged onto it, maybe out of order. Only a rescan before each start would tell, but a rescan while a share is unmounted empties the book in ABS. `NEW_BOOK_HOLD_MINUTES` plus ABS's scheduled scan covers most of it.
+- Books whose parts share file names across folders (`CD1/01.mp3`, `CD2/01.mp3`) overwrite each other in ABS's cache, so the originals there are incomplete. The m4b isn't affected.
+- An encode killed by an ABS restart counts as a failure: not counting it would repeat a book that crashes ABS forever.
+- Two instances sharing one `/data` overwrite each other's state. Not guarded.
