@@ -34,6 +34,7 @@ function fakeClient({ multi = [], single = [], details = {}, tasks, others = [] 
       const all = [...multi, ...single, ...others].map((i) => i.id);
       return { ids: all.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE), hasMore: (page + 1) * PAGE_SIZE < all.length };
     },
+    async itemExists(id) { return [...multi, ...single, ...others].some((i) => i.id === id) && !this.deleted; },
     async getItemDetails(id) {
       if (!details[id]) throw new Error('not found');
       return details[id];
@@ -941,6 +942,7 @@ test('an item deleted from Audiobookshelf drops its pending check and its record
   await converter.runCycle();
   client.getItemDetails = async () => { throw httpError(404, 'Not Found'); };
   client.scanError = httpError(404, 'Not Found');
+  client.deleted = true;
   await converter.runCycle();
   assert.equal(converter.pending.has('s'), false);
   assert.equal(converter.scanCache.get(ENCODED, 's'), undefined);

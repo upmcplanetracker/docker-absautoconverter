@@ -1,9 +1,15 @@
 'use strict';
 
 const crypto = require('crypto');
+const { posix } = require('path');
 const axios = require('axios');
 
 const PAGE_SIZE = 100;
+/**
+ * Sent with every paged list. Without a sort, ABS leaves the order to SQLite,
+ * and a page could then repeat or miss books another page did not.
+ */
+const PAGE_SORT = 'addedAt';
 
 /**
  * Thrown when ABS answers 2xx with a body that isn't what the endpoint
@@ -62,7 +68,8 @@ function fileBitrateKbps(f) {
 /**
  * Thin wrapper around the Audiobookshelf HTTP API. Every request uses Bearer
  * auth from a single axios instance with a timeout, so the token never
- * appears in a URL. Redirects are not followed: on a 301/302 the HTTP stack
+ * appears in a URL. The timeout covers the whole request: axios's own only
+ * runs while no data arrives, so a body that trickles in would never end. Redirects are not followed: on a 301/302 the HTTP stack
  * would replay a POST as a GET, so a DOMAIN that redirects (http → https)
  * fails loudly with its status instead. Response bodies are checked for the
  * shape each endpoint returns (UnexpectedResponseError otherwise).
@@ -73,12 +80,7 @@ class AbsClient {
    * @param {import('axios').AxiosInstance} [http] injectable for tests
    */
   constructor(config, http) {
-    this.http = http || axios.create({
-      baseURL: config.domain,
-      timeout: config.httpTimeoutMs,
-      maxRedirects: 0,
-      headers: { Authorization: `Bearer ${config.token}` },
-    });
+    this.http = http || createHttp(config);
   }
 
   /**
@@ -129,7 +131,7 @@ class AbsClient {
    */
   async listItems(libraryId, tracks, page) {
     const { data } = await this.http.get(`/api/libraries/${encodeURIComponent(libraryId)}/items`, {
-      params: { limit: PAGE_SIZE, page, filter: tracksFilter(tracks) },
+      params: { limit: PAGE_SIZE, page, sort: PAGE_SORT, filter: tracksFilter(tracks) },
     });
     if (!isObject(data) || !Array.isArray(data.results)) throw new UnexpectedResponseError('GET /api/libraries/:id/items');
     const { results } = data;
@@ -157,25 +159,53 @@ class AbsClient {
    * look deleted. Used to find cache entries for books removed from ABS.
    * @param {string} libraryId
    * @param {number} page zero-based
-   * @returns {Promise<{ ids: string[], hasMore: boolean, total: number | null }>}
+   * @returns {Promise<{ ids: string[], paths: string[], hasMore: boolean, total: number | null }>}
+   *   `paths` are the books' folders, or files for books in the library root;
    *   `total` is ABS's item count at the time of this page, so the caller can
    *   tell when the library changed while it was paging
    */
   async listItemIds(libraryId, page) {
     const { data } = await this.http.get(`/api/libraries/${encodeURIComponent(libraryId)}/items`, {
-      params: { limit: PAGE_SIZE, page, minified: 1 },
+      params: { limit: PAGE_SIZE, page, sort: PAGE_SORT, minified: 1 },
     });
     if (!isObject(data) || !Array.isArray(data.results)) throw new UnexpectedResponseError('GET /api/libraries/:id/items');
     const { results } = data;
     const total = typeof data.total === 'number' ? data.total : null;
     const hasMore = results.length >= PAGE_SIZE && (total == null || (page + 1) * PAGE_SIZE < total);
-    return { ids: results.filter((r) => r && r.id).map((r) => r.id), hasMore, total };
+    const books = results.filter((r) => r && r.id);
+    return { ids: books.map((r) => r.id), paths: books.map((r) => r.path).filter((p) => typeof p === 'string'), hasMore, total };
+  }
+
+  /**
+   * Whether ABS still has an item, in any library.
+   * @param {string} itemId
+   * @returns {Promise<boolean>} false only for a 404
+   * @throws when ABS gave no usable answer
+   */
+  async itemExists(itemId) {
+    try {
+      const { data } = await this.http.get(`/api/items/${encodeURIComponent(itemId)}`);
+      if (!isObject(data) || !data.id) throw new UnexpectedResponseError('GET /api/items/:id');
+      return true;
+    } catch (error) {
+      const status = error.response && error.response.status;
+      if (status === 404) return false;
+      // The item is there, in a library this key may not see
+      if (status === 403) return true;
+      throw error;
+    }
   }
 
   /**
    * Expanded item with its audio files. Files the user excluded in ABS are
    * left out: its encoder ignores them too, so counting them would make a
    * finished merge look unfinished.
+   *
+   * `targetPath` is where ABS puts the m4b (`<folder>/<folder name>.m4b`, or
+   * the same name for a file in the library root). `overwrites` is that path
+   * when the book already has such a file that isn't part of the encode
+   * (excluded in ABS, or not usable as audio), else null: ABS backs up only
+   * the files it encodes and replaces this one without a trace.
    * @param {string} itemId
    */
   async getItemDetails(itemId) {
@@ -184,7 +214,12 @@ class AbsClient {
     if (!isObject(data) || !isObject(data.media) || !Array.isArray(data.media.audioFiles)) {
       throw new UnexpectedResponseError('GET /api/items/:id');
     }
+    const targetPath = encodeTarget(data.path, !!data.isFile);
+    const included = new Set(data.media.audioFiles.filter((f) => isObject(f) && !f.exclude).map((f) => f.metadata && f.metadata.path));
+    const present = [...asArray(data.libraryFiles), ...data.media.audioFiles].some((f) => isObject(f) && f.metadata && f.metadata.path === targetPath);
     return {
+      targetPath,
+      overwrites: targetPath && present && !included.has(targetPath) ? targetPath : null,
       updatedAt: data.updatedAt || null,
       metadata: isObject(data.media.metadata) ? data.media.metadata : {},
       files: data.media.audioFiles.filter((f) => isObject(f) && !f.exclude).map((f) => ({
@@ -220,6 +255,39 @@ class AbsClient {
   async embedMetadata(itemId) {
     await this.http.post(`/api/tools/item/${encodeURIComponent(itemId)}/embed-metadata`, null, { params: { backup: 0 } });
   }
+}
+
+/**
+ * Where ABS puts an encoded book (AbMergeManager.startAudiobookMerge).
+ * @param {unknown} itemPath the item's folder, or its file in the library root
+ * @param {boolean} isFile
+ * @returns {string | null}
+ */
+function encodeTarget(itemPath, isFile) {
+  if (typeof itemPath !== 'string' || !itemPath) return null;
+  return isFile
+    ? posix.join(posix.dirname(itemPath), `${posix.basename(itemPath, posix.extname(itemPath))}.m4b`)
+    : posix.join(itemPath, `${posix.basename(itemPath)}.m4b`);
+}
+
+/**
+ * The axios instance for all requests, with a deadline on each.
+ * @param {{ domain: string, token: string, httpTimeoutMs: number }} config
+ */
+function createHttp({ domain, token, httpTimeoutMs }) {
+  const http = axios.create({
+    baseURL: domain,
+    timeout: httpTimeoutMs,
+    maxRedirects: 0,
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  http.interceptors.request.use((request) => Object.assign(request, { signal: AbortSignal.timeout(httpTimeoutMs) }));
+  http.interceptors.response.use(undefined, (error) => {
+    // Nothing else cancels requests; "canceled" would say nothing in the log
+    if (axios.isCancel(error)) Object.assign(error, { code: 'ECONNABORTED', message: `no complete answer within ${httpTimeoutMs} ms` });
+    throw error;
+  });
+  return http;
 }
 
 /** @param {unknown} v */

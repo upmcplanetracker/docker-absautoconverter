@@ -24,6 +24,9 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 const MIN_KBPS = 8;
 const MAX_KBPS = 1536;
 
+/** JWTs and API keys: base64url parts and dots; the rest is leeway */
+const TOKEN_PATTERN = /^[\w.~+/=-]+$/;
+
 const TRUE_VALUES = ['true', '1', 'yes', 'on'];
 const FALSE_VALUES = ['false', '0', 'no', 'off', ''];
 
@@ -82,8 +85,13 @@ function loadConfig(env, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) 
     try {
       const url = new URL(domain);
       if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('protocol');
+      // Not echoed: axios would send user:password@ as Basic auth *instead of*
+      // the API token, and the settings are printed at startup
+      if (url.username || url.password || url.search || url.hash) {
+        errors.push('DOMAIN must not contain a user name or password, "?" or "#"; use the plain Audiobookshelf URL');
+      }
     } catch {
-      errors.push(`DOMAIN must be an http(s) URL (got "${domain}")`);
+      errors.push(`DOMAIN must be an http(s) URL (got "${domain.replace(/\/\/[^/]*@/, '//***@')}")`);
     }
   }
 
@@ -120,6 +128,9 @@ function loadConfig(env, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) 
     }
   }
   if (!token && !tokenFile) errors.push('TOKEN (or TOKEN_FILE) is required');
+  if (token && !TOKEN_PATTERN.test(token)) {
+    errors.push(`${tokenFile ? 'TOKEN_FILE' : 'TOKEN'} has characters no Audiobookshelf token has (quotes, a space or line break, a "Bearer " prefix?)`);
+  }
 
   // Schedule
   const cronSetting = raw('CRON_SETTING') || '20 * * * *';
@@ -216,6 +227,13 @@ function loadConfig(env, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) 
     const resolved = nodePath.resolve(p);
     if (seen.has(resolved)) errors.push(`${seen.get(resolved)} and ${name} must be different files (both are ${p})`);
     else seen.set(resolved, name);
+  }
+
+  // Without them a restart forgets the work in flight, and the books blocked
+  // because Audiobookshelf left only part of them
+  if (!dryRun) {
+    if (!config.failurePersistPath) warnings.push('FAILURE_PERSIST_PATH is not set: a restart forgets blocked books, including ones that lost audio, and converts them again');
+    if (!config.scanCachePath) warnings.push('SCAN_CACHE_PATH is not set: after a restart, encodes in flight are not checked for lost audio');
   }
 
   // An unknown zone makes Node fall back to UTC without a word

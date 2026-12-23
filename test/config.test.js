@@ -19,7 +19,7 @@ test('defaults and normalisation', () => {
   assert.equal(config.runOnStart, false);
   assert.equal(config.singleFileCheckBudget, 500);
   assert.equal(config.scanCachePath, null);
-  assert.deepEqual(warnings, []);
+  assert.deepEqual(warnings.map((w) => w.split(' ')[0]), ['FAILURE_PERSIST_PATH', 'SCAN_CACHE_PATH']);
   assert.ok(Object.isFrozen(config));
 });
 
@@ -62,7 +62,7 @@ test('booleans are strict', () => {
 test('CONVERT_SINGLE_FILES is disabled with source bitrate and no cap', () => {
   const { config, warnings } = loadConfig({ ...base, BITRATE: 'source', CONVERT_SINGLE_FILES: 'true' });
   assert.equal(config.convertSingleFiles, false);
-  assert.equal(warnings.length, 1);
+  assert.equal(warnings.filter((w) => w.startsWith('CONVERT_SINGLE_FILES')).length, 1);
 });
 
 test('TOKEN_FILE', () => {
@@ -120,7 +120,7 @@ test('HTTP_TIMEOUT_MS must fit a Node timer', () => {
 });
 
 test('an unknown TZ is warned about', () => {
-  assert.deepEqual(loadConfig({ ...base, TZ: 'America/New_York' }).warnings, []);
+  assert.doesNotMatch(loadConfig({ ...base, TZ: 'America/New_York' }).warnings.join('\n'), /TZ/);
   assert.match(loadConfig({ ...base, TZ: 'America/NewYork' }).warnings.join('\n'), /TZ "America\/NewYork" is not a time zone Node knows/);
 });
 

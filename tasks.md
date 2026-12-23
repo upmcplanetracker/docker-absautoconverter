@@ -228,3 +228,13 @@
 - [x] `persist.js`, `notify.js`, `config.js` (N, O, Q)
 - [x] CONFIGURATION.md
 - [x] Verify: lint, 218 tests, mock-ABS run with Socket.IO (cut-off encode, hidden file, restart, SIGTERM)
+
+## Boundary audit 4 (Dec 2026)
+
+- [x] Read ABS 3.0.1's merge, embed, scanner, socket, task and list code; findings A-L in plan.md
+- [x] `test/boundary4.test.js` first: 20 of 21 tests fail on `main` (the other guards existing behaviour)
+- [x] Network and API: gateway statuses, deadline, page order, confirmed 404s, held books, overwrite check (A-G)
+- [x] State files and env: `.bak`, `DOMAIN` and token checks, warnings (H, I)
+- [x] Restarts: lost failure event, `src/cycle-retry.js`, resume at startup and on reconnect (J-L)
+- [x] CONFIGURATION.md
+- [x] Verify: lint, 239 tests, mock ABS with Socket.IO restarted mid-encode (next book starts within 4 s; on `main` never before the next scheduled run)
