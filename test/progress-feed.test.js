@@ -82,3 +82,21 @@ test('forwards task_finished with its item id', () => {
   socket.fire('task_finished', null);
   assert.deepEqual(finished, [['li1', 'encode-m4b']]);
 });
+
+test('reconnects by itself after the server ended the connection, which socket.io does not', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { feed, socket } = make();
+  let connects = 0;
+  socket.connect = () => connects++;
+  socket.fire('init', {});
+  socket.fire('disconnect', 'io server disconnect');
+  t.mock.timers.tick(5000);
+  assert.equal(connects, 1);
+  socket.fire('disconnect', 'transport close'); // socket.io handles this one
+  t.mock.timers.tick(5000);
+  assert.equal(connects, 1);
+  socket.fire('disconnect', 'io server disconnect');
+  feed.stop();
+  t.mock.timers.tick(5000);
+  assert.equal(connects, 1);
+});

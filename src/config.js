@@ -212,7 +212,7 @@ function loadConfig(env, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) 
     encodeHours,
     excludeTags,
     // 10080 = a week; keeps the hold-end timer well under Node's 2^31-1 ms limit
-    newBookHoldMinutes: int('NEW_BOOK_HOLD_MINUTES', 0, 0, 10080),
+    newBookHoldMinutes: int('NEW_BOOK_HOLD_MINUTES', 30, 0, 10080),
   };
 
   // Two settings naming one file overwrite each other's state

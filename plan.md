@@ -37,6 +37,8 @@ src/media.js          pure helpers: bitrate choice, tag diff, sizes, outcome eva
 src/converter.js      Converter: one cycle = outcomes, multi-file, single-file, prune
 src/progress-feed.js  ABS Socket.IO feed: task_progress, task_finished, reconnects
 src/cycle-retry.js    repeats cycles ABS didn't answer
+src/outage-alert.js   reports a refused token or silent ABS, once per outage
+src/instance-lock.js  one instance per state file
 src/notify.js         Apprise API notifications
 src/encode-hours.js   ENCODE_HOURS parsing and window checks
 test/*.test.js        node:test unit tests
@@ -551,3 +553,20 @@ test in `test/boundary4.test.js` that fails on `main` (bbc71f0).
 - Books whose parts share file names across folders (`CD1/01.mp3`, `CD2/01.mp3`) overwrite each other in ABS's cache, so the originals there are incomplete. The m4b isn't affected.
 - An encode killed by an ABS restart counts as a failure: not counting it would repeat a book that crashes ABS forever.
 - Two instances sharing one `/data` overwrite each other's state. Not guarded.
+
+## Hold default, outage alerts, instance lock, interrupted work (Dec 2026)
+
+Takes up what "Boundary audit 4" left as is.
+
+| Piece | Change |
+|-------|--------|
+| Hold | `NEW_BOOK_HOLD_MINUTES` defaults to 30 (was 0): the best guard against merging a half-copied book |
+| `src/outage-alert.js` | Apprise `failure` when ABS refuses the token (at once) or is silent for 5 min, `success` when over. Fed by `Converter.outage` after every cycle; a lost live feed starts the clock and has ABS checked after 5 min, so a sparse cron doesn't delay it. A non-admin token can read, so only an accepted admin request ends that alert. A feed stopped by `auth_failed` is started again on recovery |
+| `src/instance-lock.js` | `<state file>.lock`, rewritten every 10 s. Node has no `flock`; PIDs and clocks don't compare across containers and NFS hosts, so an owner counts as alive only if the file changes while watched (25 s). All locks are watched together: one after the other took 54 s, longer than the stop timeout. An instance that lost its lock while suspended exits without saving |
+| Interrupted work | Files untouched, no failure reported, feed down meanwhile: retried without a failure count, 3 times per book (`interrupted` in `failures.json`), then counted. Unlimited would repeat a book that crashes ABS forever |
+| `src/progress-feed.js` | Reconnects after `io server disconnect`, which socket.io doesn't do; the feed stayed dead while the log said "reconnecting" |
+
+### Left as is
+
+- Two instances with separate `/data` on the same ABS can't be told apart. ABS refuses a second encode of a running book.
+- With `LOG_PROGRESS=false` and no backfill there is no feed, so only a restart of this container is recognised as an interruption.

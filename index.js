@@ -7,6 +7,8 @@ const { FailureTracker } = require('./src/failures');
 const { ScanCache, scanFingerprint } = require('./src/scan-cache');
 const { ProgressFeed } = require('./src/progress-feed');
 const { CycleRetry } = require('./src/cycle-retry');
+const { OutageAlert, ALERT_AFTER_MS } = require('./src/outage-alert');
+const { InstanceLock, acquireLocks, REFRESH_MS } = require('./src/instance-lock');
 const { Converter } = require('./src/converter');
 const { createNotifier } = require('./src/notify');
 const { log, msSinceLastLog, heartbeatMessage, formatTimestamp, formatDuration, describeError } = require('./src/log');
@@ -74,6 +76,24 @@ orExit(() => {
   }
 });
 
+// Early: with none installed, SIGTERM does nothing to PID 1. One that arrives
+// while startup waits for a lock is handled as soon as startup is through
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
+/** One per state file; a dry run writes none, so it may run beside the real one */
+const locks = config.dryRun ? [] : [config.failurePersistPath, config.scanCachePath].filter(Boolean)
+  .map((path) => new InstanceLock(path, { log }));
+process.on('exit', () => locks.forEach((lock) => lock.release()));
+orExit(() => acquireLocks(locks, { log }));
+if (locks.length > 0) {
+  setInterval(() => {
+    if (locks.map((lock) => lock.refresh()).every(Boolean)) return;
+    log('ERROR: another instance has taken over the state files while this one was suspended, stopping without saving');
+    process.exit(1);
+  }, REFRESH_MS);
+}
+
 const notify = createNotifier(config, log);
 const failures = new FailureTracker({ path: config.failurePersistPath, maxFailures: config.maxConversionFailures, log, readOnly: config.dryRun, onBlocked: (msg) => notify(msg, 'failure') });
 orExit(() => failures.load());
@@ -95,11 +115,34 @@ const progressFeed = config.logProgress || config.backfillSlots
     // when the next cycle runs
     onFinished: (itemId, finishedTask) => resolveFinished(itemId, finishedTask),
     // Finished events were missed, or ABS restarted and its encodes are gone
-    onReconnected: () => { if (!retry.runNow()) resumePending(); },
+    onReconnected: () => {
+      clearTimeout(outageCheck);
+      alert.unsuspect();
+      // With an alert open, a cycle must confirm that ABS is back
+      if (!retry.runNow() && !resumePending() && alert.open) runCycle('resume');
+    },
+    onOutage: () => {
+      converter.markUnwatched();
+      alert.suspect();
+      // The next cycle may be hours away: ask ABS itself by then
+      clearTimeout(outageCheck);
+      outageCheck = setTimeout(() => runCycle('resume'), ALERT_AFTER_MS + 1000);
+    },
+    // Is it the token, or only the feed?
+    onRefused: () => runCycle('resume'),
   })
   : null;
 /** Repeats a cycle that ABS didn't answer */
 const retry = new CycleRetry({ run: runCycle });
+/** Reports a refused token or a silent ABS, once per outage */
+const alert = new OutageAlert({
+  notify,
+  log,
+  // A refused feed has stopped for good; a token enabled again revives it
+  onRecovered: () => { if (progressFeed && progressFeed.stopped && !shuttingDown) progressFeed.start(); },
+});
+/** Timer that has ABS checked when the live feed stays down */
+let outageCheck = null;
 
 /**
  * Judge a finished task, refill its slot (BACKFILL_SLOTS), and look again
@@ -171,6 +214,7 @@ function runCycle(reason) {
     .then((batchDone) => {
       if (shuttingDown) return;
       scheduleHoldEnd();
+      alert.update(converter.outage, converter.adminOk);
       if (converter.incomplete) {
         const waitMs = retry.incomplete(partial);
         if (waitMs !== null) log(`Trying again in ${formatDuration(waitMs)}`);
@@ -198,10 +242,12 @@ function runCycle(reason) {
  * Judge work that was in flight before a restart or an outage now, not at
  * the next scheduled run, which can be hours away. With BACKFILL_SLOTS its
  * finished event would also have refilled the slots, so do that too.
+ * @returns {boolean} whether there was any
  */
 function resumePending() {
-  if (config.dryRun || converter.pending.size === 0) return;
+  if (config.dryRun || converter.pending.size === 0) return false;
   runCycle(config.backfillSlots ? 'backfill' : 'resume');
+  return true;
 }
 
 /**
@@ -309,6 +355,7 @@ async function shutdown(signal) {
   for (const windowTask of windowTasks) windowTask.stop();
   clearTimeout(holdTimer);
   retry.stop();
+  clearTimeout(outageCheck);
   clearInterval(heartbeat);
   if (progressFeed) progressFeed.stop();
   const timeout = new Promise((resolve) => setTimeout(resolve, SHUTDOWN_GRACE_MS));
@@ -318,6 +365,3 @@ async function shutdown(signal) {
   failures.flush();
   process.exit(0);
 }
-
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));

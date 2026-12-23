@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const {
-  describeError, isAccessError, isBookRejection, wasRefused, isAlreadyRunning, isNotFound, isTransient, formatClock, formatDuration,
+  describeError, isAccessError, isTokenRefused, isBookRejection, wasRefused, isAlreadyRunning, isNotFound, isTransient, formatClock, formatDuration,
 } = require('./log');
 const media = require('./media');
 const { ScanCache, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES, PENDING_EMBEDS } = require('./scan-cache');
@@ -13,7 +13,7 @@ const { ScanCache, SINGLE_FILE, SKIPPED_M4B, ENCODED, PENDING_ENCODES, PENDING_E
  */
 const MAX_OUTCOME_CHECKS = 3;
 /** Fields of a pending entry that only make sense in this process */
-const TRANSIENT_PENDING_FIELDS = ['resolving', 'progressStep', 'checkAttempts'];
+const TRANSIENT_PENDING_FIELDS = ['resolving', 'progressStep', 'checkAttempts', 'unwatched'];
 /**
  * End a cycle's scan after this many item requests in a row without a usable
  * answer: at HTTP_TIMEOUT_MS each, working through SINGLE_FILE_CHECK_BUDGET
@@ -130,6 +130,13 @@ class Converter {
      * repeating soon; not set when ABS refused access
      */
     this.incomplete = false;
+    /**
+     * What went wrong with ABS in the last cycle, for OutageAlert.update();
+     * null if it answered and accepted the token
+     */
+    this.outage = null;
+    /** True if ABS accepted a request only admins may make in the last cycle */
+    this.adminOk = false;
     /** Books not in LIBRARY_ID's libraries that ABS still has; never pruned */
     this.keptUnlisted = new Set();
     /** libraryId → paths of all its books, read at most once per cycle */
@@ -153,7 +160,8 @@ class Converter {
           this.scanCache.delete(ns, itemId);
           continue;
         }
-        this.pending.set(itemId, { ...entry });
+        // Whatever ABS reported while this process was down is lost
+        this.pending.set(itemId, { ...entry, unwatched: true });
         restored++;
       }
       if (restored > 0) this.log(`Resuming outcome checks for ${restored} ${what}(s) started before the restart`);
@@ -172,6 +180,15 @@ class Converter {
     this.pending.set(itemId, entry);
     this.scanCache.set(entry.embed ? PENDING_EMBEDS : PENDING_ENCODES, itemId, persistablePending(entry));
     return this.scanCache.flush();
+  }
+
+  /**
+   * The live feed is down, so ABS may be restarting: an encode or embed in
+   * flight that comes to nothing without a reported failure was probably cut
+   * off (see wasCutOff).
+   */
+  markUnwatched() {
+    for (const pending of this.pending.values()) pending.unwatched = true;
   }
 
   /** Forget a start that certainly did not happen. */
@@ -196,6 +213,8 @@ class Converter {
     this.scanHalted = false;
     this.unanswered = 0;
     this.incomplete = false;
+    this.outage = null;
+    this.adminOk = false;
     this.libraryPaths.clear();
     this.countChecks = !partial;
     if (!partial) this.recentFailures.clear();
@@ -227,7 +246,7 @@ class Converter {
       tasks = await this.client.getTasks();
     } catch (error) {
       this.log(`Could not read the Audiobookshelf task list (${describeError(error)}), skipping this cycle`);
-      this.noteIncomplete(error);
+      this.noteOutage(error);
       return;
     }
 
@@ -428,7 +447,7 @@ class Converter {
   /**
    * Remove a resolved item from `pending` and count its result.
    * @param {string} itemId
-   * @param {'converted' | 'embedded' | 'failed' | 'unknown' | 'wrongLength'} result
+   * @param {'converted' | 'embedded' | 'failed' | 'interrupted' | 'unknown' | 'wrongLength'} result
    * @param {{ beforeBytes?: number | null, afterBytes?: number | null }} [sizes] for conversions
    */
   recordOutcome(itemId, result, sizes = {}) {
@@ -457,7 +476,7 @@ class Converter {
   maybeFinishBatch() {
     if (this.cycleRunning || this.pending.size > 0) return false;
     const b = this.batch;
-    if (b.converted + b.embedded + b.failed + b.unknown + b.wrongLength === 0) return false;
+    if (b.converted + b.embedded + b.failed + b.interrupted + b.unknown + b.wrongLength === 0) return false;
     const parts = [];
     if (b.converted > 0) {
       const sizeText = b.sizesComplete ? media.describeSizeChange(b.beforeBytes, b.afterBytes) : null;
@@ -465,11 +484,12 @@ class Converter {
     }
     if (b.embedded > 0) parts.push(`${b.embedded} metadata embed(s)`);
     parts.push(`${b.failed} failed`);
+    if (b.interrupted > 0) parts.push(`${b.interrupted} cut off by a restart`);
     if (b.wrongLength > 0) parts.push(`${b.wrongLength} with the wrong length`);
     if (b.unknown > 0) parts.push(`${b.unknown} with unknown outcome`);
     const summary = `All work finished: ${parts.join(', ')}`;
     this.log(summary);
-    this.notify(summary, b.failed + b.unknown + b.wrongLength > 0 ? 'warning' : 'success');
+    this.notify(summary, b.failed + b.interrupted + b.unknown + b.wrongLength > 0 ? 'warning' : 'success');
     this.batch = emptyBatch();
     return true;
   }
@@ -561,12 +581,18 @@ class Converter {
   }
 
   /**
-   * Mark the cycle as worth repeating if `error` means ABS gave no answer.
-   * A refused key is refused again, so that doesn't count.
+   * Note that ABS gave no answer or refused the token. No answer makes the
+   * cycle worth repeating; a refused token is refused again.
    * @param {unknown} error
+   * @param {{ admin?: boolean }} [options] `admin`: the request needs an admin user
    */
-  noteIncomplete(error) {
-    if (isTransient(error) && !isAccessError(error)) this.incomplete = true;
+  noteOutage(error, { admin = false } = {}) {
+    if (!isTransient(error)) return;
+    if (!isAccessError(error)) this.incomplete = true;
+    const refused = isTokenRefused(error);
+    // A refusal says more than a missing answer
+    if (this.outage && !refused) return;
+    this.outage = { kind: refused ? 'refused' : 'unreachable', admin: refused && admin, detail: describeError(error) };
   }
 
   /**
@@ -575,8 +601,9 @@ class Converter {
    * An odd body (EBADRESPONSE) is an answer: every item of a podcast library
    * gets one, and that must not keep the other libraries from being scanned.
    * @param {unknown} [error] the request's error; none for an answer
+   * @param {{ admin?: boolean }} [options] as for noteOutage()
    */
-  noteAnswer(error) {
+  noteAnswer(error, options) {
     if (!error || !isTransient(error) || error.code === 'EBADRESPONSE') {
       this.unanswered = 0;
       return;
@@ -584,7 +611,7 @@ class Converter {
     this.unanswered++;
     if (this.scanHalted || (!isAccessError(error) && this.unanswered < MAX_UNANSWERED)) return;
     this.scanHalted = true;
-    this.noteIncomplete(error);
+    this.noteOutage(error, options);
     this.log(isAccessError(error)
       ? `WARNING: Audiobookshelf refused access (${describeError(error)}), ending this cycle's scan; the API key must belong to an admin user`
       : `Audiobookshelf is not answering (${describeError(error)}), ending this cycle's scan`);
@@ -641,6 +668,7 @@ class Converter {
       return;
     }
     if (isTransient(error)) {
+      if (isTokenRefused(error)) this.noteOutage(error, { admin: step === 'rescan' });
       log(`Warning: could not ${step} "${pending.title}" to check its ${what} (${describeError(error)}), checking again next cycle`);
       return;
     }
@@ -736,6 +764,7 @@ class Converter {
     let rescanned = true;
     try {
       await this.client.scanItem(itemId);
+      this.adminOk = true;
     } catch (error) {
       if (isNotFound(error) || isTransient(error)) {
         await this.outcomeCheckFailed(itemId, pending, 'conversion', 'rescan', error);
@@ -805,11 +834,30 @@ class Converter {
       if (pending.uncertain) {
         // The start request got no answer, so ABS may never have received it
         this.logFor(pending.libraryId)(`"${pending.title}" was not converted (the start request got no answer), it will be retried`);
+      } else if (this.wasCutOff(itemId, pending, files)) {
+        this.recordOutcome(itemId, 'interrupted');
+        return;
       } else {
         this.failures.record(itemId, pending.title, pending.metadataKey);
       }
       this.recordOutcome(itemId, 'failed');
     }
+  }
+
+  /**
+   * Whether work that came to nothing was cut off by a restart rather than
+   * failed: ABS keeps its tasks in memory only. True when the files are
+   * untouched, ABS reported no failure, and its live feed was down at some
+   * point meanwhile. That can't tell a failure reported during the gap, or a
+   * book that brings ABS down, so only a few per book pass
+   * (MAX_INTERRUPTIONS), which are then noted.
+   * @param {string} itemId
+   * @param {object} pending
+   * @param {Array<object>} files the item's files now
+   */
+  wasCutOff(itemId, pending, files) {
+    return !!pending.unwatched && !pending.reportedFailed && media.isUnchanged(pending.before, files)
+      && this.failures.interrupt(itemId, pending.title, pending.metadataKey);
   }
 
   /**
@@ -869,6 +917,7 @@ class Converter {
     let step = 'rescan';
     try {
       await this.client.scanItem(itemId);
+      this.adminOk = true;
       step = 'fetch';
       details = await this.client.getItemDetails(itemId);
     } catch (error) {
@@ -899,6 +948,9 @@ class Converter {
         updatedFields: pending.differences,
       });
       this.recordOutcome(itemId, 'embedded');
+    } else if (!pending.uncertain && this.wasCutOff(itemId, pending, details.files)) {
+      this.recentFailures.add(itemId);
+      this.recordOutcome(itemId, 'interrupted');
     } else {
       this.logFor(pending.libraryId)(`Metadata embed for "${pending.title}" did not apply, still differs in: ${remaining.join(', ')}`);
       if (!pending.uncertain) this.failures.record(itemId, pending.title, pending.metadataKey, 'Metadata embed');
@@ -1036,7 +1088,7 @@ class Converter {
         this.scanCache.flush();
         const kind = what === 'conversion' ? 'Starting conversion' : 'Starting metadata embed';
         if (isBookRejection(error)) this.failures.record(item.id, item.title, item.metadataKey, kind);
-        this.noteAnswer(error);
+        this.noteAnswer(error, { admin: true });
         return false;
       }
       log(`No answer starting ${what} for "${item.title}" (${describeError(error)}); Audiobookshelf may have started it, its outcome will be checked`);
@@ -1044,6 +1096,7 @@ class Converter {
       return true;
     }
     this.noteAnswer();
+    this.adminOk = true;
     entry.uncertain = false;
     // task_finished can resolve the work before this answer arrives (a slow
     // proxy, a short embed); re-tracking it then would judge and log it twice
@@ -1070,7 +1123,7 @@ class Converter {
         result = await this.client.listItems(libraryId, tracks, page);
       } catch (error) {
         log(`Error fetching ${tracks}-file items: ${describeError(error)}`);
-        this.noteIncomplete(error);
+        this.noteOutage(error);
         return;
       }
       yield { page, items: result.items };
@@ -1471,7 +1524,7 @@ function endsWithoutNewline(path) {
 
 /** Fresh per-batch outcome tally; sizesComplete turns false if any conversion lacked sizes */
 function emptyBatch() {
-  return { converted: 0, embedded: 0, failed: 0, unknown: 0, wrongLength: 0, beforeBytes: 0, afterBytes: 0, sizesComplete: true };
+  return { converted: 0, embedded: 0, failed: 0, interrupted: 0, unknown: 0, wrongLength: 0, beforeBytes: 0, afterBytes: 0, sizesComplete: true };
 }
 
 /**

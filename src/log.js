@@ -113,6 +113,16 @@ function isAccessError(error) {
 }
 
 /**
+ * True when it is the API token that was turned away, not one request too
+ * many (429) or too slow (408).
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+function isTokenRefused(error) {
+  return [401, 403, 407].includes(statusOf(error));
+}
+
+/**
  * True when ABS rejected this particular book: a 4xx that is neither an
  * access problem nor a 404, which ABS also answers for a book whose files
  * are missing at the moment (an unmounted share).
@@ -207,5 +217,5 @@ function isTransient(error) {
 
 module.exports = {
   log, msSinceLastLog, heartbeatMessage, formatTimestamp, formatClock, formatDuration, describeError,
-  isAccessError, isBookRejection, isSafeToResend, wasRefused, isAlreadyRunning, isNotFound, isTransient,
+  isAccessError, isTokenRefused, isBookRejection, isSafeToResend, wasRefused, isAlreadyRunning, isNotFound, isTransient,
 };

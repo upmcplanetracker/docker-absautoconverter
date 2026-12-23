@@ -238,3 +238,11 @@
 - [x] Restarts: lost failure event, `src/cycle-retry.js`, resume at startup and on reconnect (J-L)
 - [x] CONFIGURATION.md
 - [x] Verify: lint, 239 tests, mock ABS with Socket.IO restarted mid-encode (next book starts within 4 s; on `main` never before the next scheduled run)
+
+## Hold default, outage alerts, instance lock, interrupted work (Dec 2026)
+
+- [x] `NEW_BOOK_HOLD_MINUTES=30` by default; README, docs, Compose, Quadlet
+- [x] Outage alerts + tests
+- [x] Instance lock + tests
+- [x] Interrupted encodes and embeds not counted, limited + tests
+- [x] Verify: lint, 258 tests, real processes against a mock ABS and Apprise (second instance, SIGKILL, SIGTERM while waiting, token revoked and restored)
