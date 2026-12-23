@@ -2,6 +2,8 @@
 
 Automatically converts audiobooks in [Audiobookshelf](https://www.audiobookshelf.org) (ABS) to single-file `.m4b`, using ABS's own encoder through its API. It can run on a different host than ABS.
 
+Tested and working with Audiobookshelf 3.x.
+
 > Forked from [cutzenfriend/docker-absautoconverter](https://github.com/cutzenfriend/docker-absautoconverter). Thanks to cutzenfriend for the original project and to [Audiobookshelf](https://github.com/advplyr/audiobookshelf). This fork no longer tracks upstream.
 
 > [!WARNING]
@@ -9,7 +11,7 @@ Automatically converts audiobooks in [Audiobookshelf](https://www.audiobookshelf
 
 ## Quick start
 
-Image: `ghcr.io/upmcplanetracker/docker-absautoconverter` (`linux/amd64`, `linux/arm64`). Pin a version tag (e.g. `:2.1.0`) to control upgrades.
+Image: `ghcr.io/upmcplanetracker/docker-absautoconverter` (`linux/amd64`, `linux/arm64`). Pin a version tag (e.g. `:1.3.8`) to control upgrades.
 
 - **Rootless Podman Quadlet:** [`quadlet/abs-autoconverter.container`](quadlet/abs-autoconverter.container)
 - **Docker Compose:** [`docker-compose.yml`](docker-compose.yml)
