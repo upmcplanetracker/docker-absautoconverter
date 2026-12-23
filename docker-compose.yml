@@ -2,7 +2,7 @@
 # is quadlet/abs-autoconverter.container.
 services:
   abs-autoconverter:
-    # :latest follows main; pin a version (e.g. :2.1.0) to choose when you upgrade
+    # :latest follows main; pin a version (e.g. :1.3.8) to choose when you upgrade
     image: ghcr.io/upmcplanetracker/docker-absautoconverter:latest
     container_name: abs-autoconverter
     restart: unless-stopped
