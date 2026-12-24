@@ -28,7 +28,7 @@ See **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)** for how it works, every e
 
 ## License
 
-MIT for my own changes only. The original code from [cutzenfriend/docker-absautoconverter](https://github.com/cutzenfriend/docker-absautoconverter) has no open-source license and isn't covered. See [LICENSE](LICENSE).
+[MIT](LICENSE), for both the original code (© cutzenfriend and contributors) and my changes.
 
 ## Hobby project
 

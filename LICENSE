@@ -1,10 +1,6 @@
-SCOPE: The MIT License below covers ONLY the changes and additions authored by
-upmcplanetracker. Code from the original project, https://github.com/cutzenfriend/docker-absautoconverter,
-and from its other contributors is NOT covered. That project has no open-source
-license, so its authors keep all rights to their work.
-
 MIT License
 
+Copyright (c) 2023-2026 cutzenfriend and contributors
 Copyright (c) 2026 upmcplanetracker
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
