@@ -20,7 +20,8 @@ RUN npm ci --omit=dev --ignore-scripts \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-* /root/.npm \
  && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
 
-COPY index.js healthcheck.js ./
+# LICENSE: MIT requires the notice to ship with every copy
+COPY index.js healthcheck.js LICENSE ./
 COPY src ./src
 
 # /data holds FAILURE_PERSIST_PATH, SCAN_CACHE_PATH and CONVERSION_LOG_PATH when mounted
