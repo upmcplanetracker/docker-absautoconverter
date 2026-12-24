@@ -4,7 +4,7 @@ Automatically converts audiobooks in [Audiobookshelf](https://www.audiobookshelf
 
 Tested and working with Audiobookshelf 3.x.
 
-> Forked from [cutzenfriend/docker-absautoconverter](https://github.com/cutzenfriend/docker-absautoconverter). Thanks to cutzenfriend for the original project and to [Audiobookshelf](https://github.com/advplyr/audiobookshelf). This fork no longer tracks upstream.
+> Forked from [cutzenfriend/docker-absautoconverter](https://github.com/cutzenfriend/docker-absautoconverter). Thanks to cutzenfriend for the original project and to [Audiobookshelf](https://github.com/advplyr/audiobookshelf). This fork no longer tracks upstream. See **[Changes from the original repo](docs/CHANGES_FROM_ORIGINAL.md)**.
 
 > [!WARNING]
 > **AI-written code.** Much of this fork's code, tests and documentation were written with the help of AI (Claude), then reviewed and tested by the maintainer.
