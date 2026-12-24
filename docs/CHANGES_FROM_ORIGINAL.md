@@ -5,9 +5,10 @@
 | | Original | This fork |
 |---|---|---|
 | Repo | [cutzenfriend/docker-absautoconverter](https://github.com/cutzenfriend/docker-absautoconverter) | [upmcplanetracker/docker-absautoconverter](https://github.com/upmcplanetracker/docker-absautoconverter) |
-| Version compared | `main` at [`32883d2`](https://github.com/cutzenfriend/docker-absautoconverter/commit/32883d205f08de1a01334293d14af387a0413c21) (v1.11.0 plus its MIT license, 2026-12-12) | v1.3.9 |
+| Version compared | `main` at [`32883d2`](https://github.com/cutzenfriend/docker-absautoconverter/commit/32883d205f08de1a01334293d14af387a0413c21) (v1.11.0 plus its MIT license, 2026-12-12) | v1.4.1 |
+| License | MIT, since 2026-12-12 | MIT |
 
-The fork split off after the original's v1.9.0 ([`8758bac`](https://github.com/cutzenfriend/docker-absautoconverter/commit/8758bac415fb81088a85cc55c52e02314e4272d2), 2026-10-07) and doesn't merge from it any more. Version numbers are separate: the fork's v1.3.9 is not older than the original's v1.11.0.
+The fork split off after the original's v1.9.0 ([`8758bac`](https://github.com/cutzenfriend/docker-absautoconverter/commit/8758bac415fb81088a85cc55c52e02314e4272d2), 2026-10-07) and doesn't merge from it any more. Version numbers are separate: the fork's v1.4.1 is not older than the original's v1.11.0.
 
 ## In both
 

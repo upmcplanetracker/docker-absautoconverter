@@ -19,7 +19,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Container]
-# :latest follows main; pin a version (e.g. :1.3.8) to choose when you upgrade
+# :latest follows main; pin a version (e.g. :1.4.1) to choose when you upgrade
 Image=ghcr.io/upmcplanetracker/docker-absautoconverter:latest
 ContainerName=abs-autoconverter
 # `podman auto-update` pulls new images (enable podman-auto-update.timer --user)
