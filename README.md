@@ -11,7 +11,7 @@ Tested and working with Audiobookshelf 3.x.
 
 ## Quick start
 
-Image: `ghcr.io/upmcplanetracker/docker-absautoconverter` (`linux/amd64`, `linux/arm64`). Pin a version tag (e.g. `:1.3.8`) to control upgrades.
+Image: `ghcr.io/upmcplanetracker/docker-absautoconverter` (`linux/amd64`, `linux/arm64`). Pin a version tag (e.g. `:1.4.1`) to control upgrades.
 
 - **Rootless Podman Quadlet:** [`quadlet/abs-autoconverter.container`](quadlet/abs-autoconverter.container)
 - **Docker Compose:** [`docker-compose.yml`](docker-compose.yml)
