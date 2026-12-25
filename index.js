@@ -43,7 +43,7 @@ try {
   loaded.warnings.forEach((w) => log(`Warning: ${w}`));
 } catch (error) {
   if (error instanceof ConfigError) {
-    log(error.message);
+    error.message.split('\n').forEach(log);
     process.exit(1);
   }
   throw error;

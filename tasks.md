@@ -246,3 +246,8 @@
 - [x] Instance lock + tests
 - [x] Interrupted encodes and embeds not counted, limited + tests
 - [x] Verify: lint, 258 tests, real processes against a mock ABS and Apprise (second instance, SIGKILL, SIGTERM while waiting, token revoked and restored)
+
+## Log lines and titles (v1.4.2)
+
+- [x] `log.js`: `oneLine()` for every log line and notification; settings errors logged one per line
+- [x] Tests, lint

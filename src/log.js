@@ -39,16 +39,32 @@ function formatDuration(ms) {
   return `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`;
 }
 
+/** Control characters, line and paragraph separators, halves of a character */
+const UNPRINTABLE = /[\p{Cc}\p{Zl}\p{Zp}\p{Cs}]+/gu;
+/** Invisible formatting such as direction marks, but not the joiners some scripts and emoji need */
+const INVISIBLE = /(?![\u200c\u200d])\p{Cf}/gu;
+
+/**
+ * Text as one harmless line. Titles come from file tags and metadata
+ * providers: a line break in one could fake a log line, and a terminal escape
+ * clear or rewrite the screen of whoever reads the log.
+ * @param {unknown} text
+ * @returns {string}
+ */
+function oneLine(text) {
+  return String(text).replace(UNPRINTABLE, ' ').replace(INVISIBLE, '');
+}
+
 /** performance.now() of the last line written; monotonic, so clock steps don't count */
 let lastLogAt = performance.now();
 
 /**
- * Write a line to stdout prefixed with a local-time timestamp.
+ * Write one line to stdout prefixed with a local-time timestamp.
  * @param {string} message
  */
 function log(message) {
   lastLogAt = performance.now();
-  console.log(`[${formatTimestamp(new Date())}] ${message}`);
+  console.log(`[${formatTimestamp(new Date())}] ${oneLine(message)}`);
 }
 
 /** Milliseconds since log() last wrote a line (or since startup). */
@@ -216,6 +232,6 @@ function isTransient(error) {
 }
 
 module.exports = {
-  log, msSinceLastLog, heartbeatMessage, formatTimestamp, formatClock, formatDuration, describeError,
+  log, oneLine, msSinceLastLog, heartbeatMessage, formatTimestamp, formatClock, formatDuration, describeError,
   isAccessError, isTokenRefused, isBookRejection, isSafeToResend, wasRefused, isAlreadyRunning, isNotFound, isTransient,
 };
