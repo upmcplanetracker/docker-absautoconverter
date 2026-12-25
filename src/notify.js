@@ -1,7 +1,7 @@
 'use strict';
 
 const axios = require('axios');
-const { describeError, isSafeToResend } = require('./log');
+const { describeError, isSafeToResend, oneLine } = require('./log');
 
 const TITLE = 'abs-autoconverter';
 /** Waits before sending again after an attempt that certainly wasn't delivered */
@@ -27,7 +27,7 @@ function createNotifier(config, log, http = axios, { retryDelaysMs = RETRY_DELAY
   if (!config.appriseUrl || config.dryRun) return Object.assign(async () => {}, { idle: async () => {} });
 
   const send = async (body, type) => {
-    const payload = { title: TITLE, body, type };
+    const payload = { title: TITLE, body: oneLine(body), type };
     if (config.appriseUrls) payload.urls = config.appriseUrls;
     for (let attempt = 0; ; attempt++) {
       try {

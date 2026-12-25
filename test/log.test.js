@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { formatTimestamp, formatClock, formatDuration, log, msSinceLastLog, heartbeatMessage, wasRefused, isAlreadyRunning, isNotFound, isTransient } = require('../src/log');
+const { formatTimestamp, formatClock, formatDuration, log, oneLine, msSinceLastLog, heartbeatMessage, wasRefused, isAlreadyRunning, isNotFound, isTransient } = require('../src/log');
 
 test('formatDuration', () => {
   assert.equal(formatDuration(0), '0s');
@@ -25,6 +25,19 @@ test('heartbeatMessage shows activity, next check and time until it', () => {
   const next = new Date(2026, 11, 15, 0, 20, 0);
   assert.equal(heartbeatMessage({ now, next, runningMs: null }), 'Heartbeat: idle. Next check: 2026-12-15 00:20:00 (in 5h 20m)');
   assert.equal(heartbeatMessage({ now, next: null, runningMs: 80 * 60_000 }), 'Heartbeat: cycle running for 1h 20m.');
+});
+
+test('a title cannot break out of its log line', (t) => {
+  const lines = [];
+  t.mock.method(console, 'log', (line) => lines.push(line));
+  log('Conversion completed: Dune\u001b[2J\u001b]0;x\u0007\r\n[2026-01-01 00:00:00] All work finished\u2028\u202egpj\u009b31m\ud83d');
+  assert.equal(lines.length, 1);
+  assert.doesNotMatch(lines[0], /[\p{Cc}\p{Zl}\p{Zp}\p{Cs}\p{Cf}]/u);
+});
+
+test('oneLine leaves ordinary text alone', () => {
+  for (const text of ["L'Étranger", '三体', '👩\u200d🚀 Mission', 'می\u200cخواهم', '  two  spaces ', '']) assert.equal(oneLine(text), text);
+  assert.equal(oneLine('soft\u00adhyphen'), 'softhyphen');
 });
 
 test('log() restarts the quiet period', (t) => {

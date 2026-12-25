@@ -1,14 +1,14 @@
 # Changes from the original repo
 
-**Last compared: 2026-12-24**
+**Last compared: 2026-12-25**
 
 | | Original | This fork |
 |---|---|---|
 | Repo | [cutzenfriend/docker-absautoconverter](https://github.com/cutzenfriend/docker-absautoconverter) | [upmcplanetracker/docker-absautoconverter](https://github.com/upmcplanetracker/docker-absautoconverter) |
-| Version compared | `main` at [`32883d2`](https://github.com/cutzenfriend/docker-absautoconverter/commit/32883d205f08de1a01334293d14af387a0413c21) (v1.11.0 plus its MIT license, 2026-12-12) | v1.4.1 |
+| Version compared | `main` at [`32883d2`](https://github.com/cutzenfriend/docker-absautoconverter/commit/32883d205f08de1a01334293d14af387a0413c21) (v1.11.0 plus its MIT license, 2026-12-12) | v1.4.2 |
 | License | MIT, since 2026-12-12 | MIT |
 
-The fork split off after the original's v1.9.0 ([`8758bac`](https://github.com/cutzenfriend/docker-absautoconverter/commit/8758bac415fb81088a85cc55c52e02314e4272d2), 2026-10-07) and doesn't merge from it any more. Version numbers are separate: the fork's v1.4.1 is not older than the original's v1.11.0.
+The fork split off after the original's v1.9.0 ([`8758bac`](https://github.com/cutzenfriend/docker-absautoconverter/commit/8758bac415fb81088a85cc55c52e02314e4272d2), 2026-10-07) and doesn't merge from it any more. Version numbers are separate: the fork's v1.4.2 is not older than the original's v1.11.0.
 
 ## In both
 
@@ -37,6 +37,7 @@ Also:
 - A cycle that ABS didn't answer is repeated after 1, 5 and 15 minutes instead of waiting for the next scheduled run.
 - Work cut off by a restart isn't counted as a failed attempt (up to 3 times per book).
 - Two containers can't use the same state files at once.
+- A book title with line breaks or terminal codes can't fake log lines or change the terminal.
 
 [CONFIGURATION.md](CONFIGURATION.md) explains each of these.
 
