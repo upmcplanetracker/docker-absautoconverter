@@ -251,3 +251,9 @@
 
 - [x] `log.js`: `oneLine()` for every log line and notification; settings errors logged one per line
 - [x] Tests, lint
+
+## Mono books and podcast libraries (v1.4.4)
+
+- [x] `abs-client.js`, `media.js`, `converter.js`; 4 tests that fail on `main`
+- [x] CONFIGURATION.md, comparison with the original (unchanged since `32883d2`)
+- [x] Verify: lint, 263 tests

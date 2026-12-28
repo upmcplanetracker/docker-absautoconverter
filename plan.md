@@ -570,3 +570,12 @@ Takes up what "Boundary audit 4" left as is.
 
 - Two instances with separate `/data` on the same ABS can't be told apart. ABS refuses a second encode of a running book.
 - With `LOG_PROGRESS=false` and no backfill there is no feed, so only a restart of this container is recognised as an interruption.
+
+## Mono books and podcast libraries (v1.4.4)
+
+| Boundary | Problem | Effect | Fix |
+|----------|---------|--------|-----|
+| ABS encoder options | ABS encodes with `-ac 2` unless `channels` is sent (`ffmpegHelpers.mergeAudioFiles`, 3.0.1); only `bitrate` and `codec` were | Mono books became stereo. Measured with ffmpeg's AAC encoder on a synthetic mono signal at 64k: 8.1 dB signal-to-noise in stereo, 11.4 dB in mono, same size | `channels=1` when every file of the book is mono |
+| `LIBRARY_ID` | ABS ignores the track filter for podcast libraries | Every podcast is requested, with a warning, in every cycle; the multi-file pass has no limit on that | Library left out once its `mediaType` is known |
+
+Not changed: books already converted to stereo are not touched; encoding them again would only lose quality.

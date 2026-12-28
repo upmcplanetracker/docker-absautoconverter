@@ -102,6 +102,15 @@ function isUnchanged(before, files) {
     && before.sizeBytes === now.sizeBytes && before.fileCount === now.fileCount && before.path === now.path;
 }
 
+/**
+ * Whether every file of a book is known to be mono. ABS encodes to stereo
+ * unless told otherwise, which spends half the bitrate on a copy of the same
+ * sound.
+ * @param {Array<{ channels?: number | null }>} files
+ * @returns {boolean}
+ */
+const isMono = (files) => files.length > 0 && files.every((f) => f.channels === 1);
+
 const SIZE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
 
 /**
@@ -343,6 +352,7 @@ module.exports = {
   lengthMatches,
   isDamaged,
   isUnchanged,
+  isMono,
   formatBytes,
   describeSizeChange,
   describeTotalSize,

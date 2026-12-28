@@ -34,7 +34,6 @@ const MAX_PAGES = 1000;
 const PRUNABLE = [SINGLE_FILE, SKIPPED_M4B, ENCODED];
 /** Characters of a library ID shown in log labels */
 const LIBRARY_ID_CHARS = 8;
-/** Progress is logged each time a book crosses a multiple of this (percent) */
 /**
  * Progress percentages logged between "Starting" and the completion line, so
  * each book gets four lines: start, 33%, 66%, done.
@@ -100,6 +99,8 @@ class Converter {
     /** libraryId → display label; filled by resolveLibraryLabels() */
     this.libraryLabels = new Map();
     this.libraryLabelsResolved = false;
+    /** LIBRARY_ID entries without podcast libraries, once those are known */
+    this.bookLibraryIds = config.libraryIds;
     /** Outcome tally for the current batch; see recordOutcome() */
     this.batch = emptyBatch();
     /** True while runCycle() runs; the batch summary then waits for its end */
@@ -319,7 +320,9 @@ class Converter {
 
   /**
    * Look up library names once so log lines can say which library they are
-   * about. A failed lookup falls back to short IDs and is retried next cycle.
+   * about, and leave out podcast libraries: ABS ignores the track filter for
+   * those, so every podcast would be requested, and warned about, each cycle.
+   * A failed lookup falls back to short IDs and is retried next cycle.
    */
   async resolveLibraryLabels() {
     if (this.libraryLabelsResolved) return;
@@ -339,6 +342,11 @@ class Converter {
       if (!names.has(libraryId)) {
         this.log(`WARNING: library ${libraryId} was not found, or this API key can't access it; check LIBRARY_ID`);
       }
+    }
+    const podcasts = new Set(libraries.filter((l) => l.isPodcast).map((l) => l.id));
+    this.bookLibraryIds = this.config.libraryIds.filter((id) => !podcasts.has(id));
+    for (const libraryId of this.config.libraryIds) {
+      if (podcasts.has(libraryId)) this.logFor(libraryId)('WARNING: this library holds podcasts, which can\'t be converted; ignoring it');
     }
     this.log(`Libraries: ${this.config.libraryIds.map((id) => `[${this.libraryLabel(id)}]`).join(', ')}`);
   }
@@ -985,12 +993,14 @@ class Converter {
   }
 
   /**
-   * Target of an encode for log lines: "m4b @ 64k", or "m4b (stream copy)"
-   * with CODEC=copy, where the bitrate is not applied.
+   * Target of an encode for log lines: "m4b @ 64k", "m4b @ 64k mono", or "m4b
+   * (stream copy)" with CODEC=copy, where the bitrate is not applied.
    * @param {number} kbps
+   * @param {Array<object>} files the item's files
    */
-  describeTarget(kbps) {
-    return this.config.codec === 'copy' ? 'm4b (stream copy)' : `m4b @ ${kbps}k`;
+  describeTarget(kbps, files) {
+    if (this.config.codec === 'copy') return 'm4b (stream copy)';
+    return `m4b @ ${kbps}k${media.isMono(files) ? ' mono' : ''}`;
   }
 
   /**
@@ -1020,7 +1030,7 @@ class Converter {
     };
     const previousKbps = this.scanCache.get(ENCODED, item.id);
     this.scanCache.set(ENCODED, item.id, kbps);
-    return this.sendStart(libraryId, item, entry, 'conversion', () => this.client.encodeM4b(item.id, kbps, this.config.codec), () => {
+    return this.sendStart(libraryId, item, entry, 'conversion', () => this.client.encodeM4b(item.id, kbps, this.config.codec, { mono: media.isMono(files) }), () => {
       if (previousKbps === undefined) this.scanCache.delete(ENCODED, item.id);
       else this.scanCache.set(ENCODED, item.id, previousKbps);
     });
@@ -1197,7 +1207,7 @@ class Converter {
   async pruneDeleted() {
     if (!this.config.pruneDeleted) return 0;
     const live = new Set();
-    for (const libraryId of this.config.libraryIds) {
+    for (const libraryId of this.bookLibraryIds) {
       const listed = await this.listAllItems(libraryId, this.logFor(libraryId), 'prune deleted books');
       if (!listed) return 0;
       for (const id of listed.ids) live.add(id);
@@ -1267,7 +1277,7 @@ class Converter {
   async processMultiFile(slots, tasks, backfill = false) {
     let started = 0;
 
-    for (const libraryId of this.config.libraryIds) {
+    for (const libraryId of this.bookLibraryIds) {
       const log = this.logFor(libraryId);
       let busy = 0;
       let blocked = 0;
@@ -1311,7 +1321,7 @@ class Converter {
           const sourceKbps = media.sourceKbpsOf(files);
           const kbps = media.multiFileBitrate(this.config, sourceKbps);
           const totalSize = media.describeTotalSize(files) || 'size unknown';
-          log(`${this.startVerb('Starting')} conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${files.length} files, ${totalSize}, source ${sourceKbps ? sourceKbps + 'k' : 'unknown'} -> ${this.describeTarget(kbps)})`);
+          log(`${this.startVerb('Starting')} conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${files.length} files, ${totalSize}, source ${sourceKbps ? sourceKbps + 'k' : 'unknown'} -> ${this.describeTarget(kbps, files)})`);
           if (await this.startEncode(libraryId, item, kbps, files, false)) {
             slots--;
             started++;
@@ -1346,7 +1356,7 @@ class Converter {
     const canEmbed = () => config.embedMetadata && (config.dryRun || embedsInFlight < config.maxPendingEmbeds);
     const hasCapacity = () => !this.shouldStop() && budget > 0 && (slots > 0 || canEmbed());
 
-    for (const libraryId of config.libraryIds) {
+    for (const libraryId of this.bookLibraryIds) {
       if (!hasCapacity()) break;
       const log = this.logFor(libraryId);
       let started = 0;
@@ -1403,7 +1413,7 @@ class Converter {
             if (await this.wouldOverwrite(libraryId, item, details, log)) continue;
             const kbps = media.singleFileBitrate(config, file.bitrateKbps);
             const totalSize = media.describeTotalSize(files) || 'size unknown';
-            log(`${this.startVerb('Starting')} single-file conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${codec} @ ${sourceText}, ${totalSize} -> ${this.describeTarget(kbps)})`);
+            log(`${this.startVerb('Starting')} single-file conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${codec} @ ${sourceText}, ${totalSize} -> ${this.describeTarget(kbps, files)})`);
             if (await this.startEncode(libraryId, item, kbps, files, true)) {
               slots--;
               started++;
