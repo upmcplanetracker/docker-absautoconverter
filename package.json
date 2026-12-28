@@ -14,14 +14,14 @@
     "lint": "eslint ."
   },
   "dependencies": {
-    "axios": "^1.22.0",
-    "node-cron": "^4.6.0",
+    "axios": "^1.23.0",
+    "node-cron": "^4.6.2",
     "socket.io-client": "^4.8.4"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "eslint": "^10.17.0",
-    "globals": "^17.15.0"
+    "globals": "^17.15.1"
   },
   "overrides": {
     "ws": "^8.23.1"
