@@ -30,6 +30,12 @@ test('encode uses Bearer auth and never puts the token in the URL', async () => 
   assert.equal(requests[0].headers.Authorization, 'Bearer secret-token');
 });
 
+test('a mono encode asks for one channel; ABS makes two otherwise', async () => {
+  const { http, requests } = recordingHttp();
+  await new AbsClient({}, http).encodeM4b('li_1', 64, null, { mono: true });
+  assert.equal(requests[0].url, 'https://abs.example.com/api/tools/item/li_1/encode-m4b?bitrate=64k&channels=1');
+});
+
 test('listItems maps results and builds the base64 filter', async () => {
   const { http, requests } = recordingHttp({
     results: [
@@ -92,10 +98,14 @@ test('getItemDetails reports the effective bitrate', async () => {
   assert.equal(details.files[0].sizeBytes, 8_250_000);
 });
 
-test('listLibraries returns id and name only', async () => {
-  const { http, requests } = recordingHttp({ libraries: [{ id: 'l1', name: 'Audiobooks', folders: [] }, { id: 'l2' }, null] });
+test('listLibraries returns id, name and whether it holds podcasts', async () => {
+  const { http, requests } = recordingHttp({ libraries: [{ id: 'l1', name: 'Audiobooks', folders: [], mediaType: 'book' }, { id: 'l2' }, { id: 'l3', name: 'Shows', mediaType: 'podcast' }, null] });
   const client = new AbsClient({}, http);
-  assert.deepEqual(await client.listLibraries(), [{ id: 'l1', name: 'Audiobooks' }, { id: 'l2', name: '' }]);
+  assert.deepEqual(await client.listLibraries(), [
+    { id: 'l1', name: 'Audiobooks', isPodcast: false },
+    { id: 'l2', name: '', isPodcast: false },
+    { id: 'l3', name: 'Shows', isPodcast: true },
+  ]);
   assert.equal(requests[0].url, 'https://abs.example.com/api/libraries');
 });
 

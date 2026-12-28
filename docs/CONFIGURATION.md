@@ -10,6 +10,8 @@ On a cron schedule (default: hourly at minute 20), each cycle:
 2. Checks the outcome of earlier encodes and embeds, after asking ABS to rescan the book. A multi-file merge succeeded if one `.m4b` is left; a single-file encode if it is now an `.m4b` at or below the requested bitrate (+10%), or an `.m4b` whose size changed (encoding it again would only lose quality; a warning gives the bitrate). Audio files excluded in ABS are ignored, as ABS's encoder does. Either way the result must be as long as the source (see [Length check](#length-check)). Failures count toward `MAX_CONVERSION_FAILURES`.
 3. Fills the `MAX_PARALLEL_CONVERSIONS` slots not used by encodes already running in ABS: multi-file books first, then optionally re-encodes, converts or embeds metadata in single-file books. Books with an `EXCLUDE_TAG` tag are left alone, books added less than `NEW_BOOK_HOLD_MINUTES` ago wait, and with `ENCODE_HOURS` no conversion starts outside those hours.
 
+ABS encodes to stereo unless told otherwise. If all of a book's files are mono, the converter asks for mono: stereo would spend part of the bitrate on a second, identical channel. The log then says `m4b @ 64k mono`.
+
 Only one cycle runs at a time. Encodes run inside ABS, so stopping the container never interrupts one. With `LOG_PROGRESS`, a finished encode or embed is checked as soon as ABS reports it, not at the next cycle, and again after 15 and 60 seconds if ABS can't show the new file yet.
 
 Outages don't wait for the next scheduled run either:
@@ -88,7 +90,7 @@ By default, slots are filled only when a cycle runs: with 5 slots and 9 books to
 
 ## Running
 
-Image: `ghcr.io/upmcplanetracker/docker-absautoconverter` (`linux/amd64`, `linux/arm64`). `latest` is the newest release; pin a version tag (e.g. `:1.4.2`) to control upgrades.
+Image: `ghcr.io/upmcplanetracker/docker-absautoconverter` (`linux/amd64`, `linux/arm64`). `latest` is the newest release; pin a version tag (e.g. `:1.4.4`) to control upgrades.
 
 - **Rootless Podman Quadlet:** [`quadlet/abs-autoconverter.container`](../quadlet/abs-autoconverter.container) (Podman 5.0+; install steps at the top of the file)
 - **Docker Compose:** [`docker-compose.yml`](../docker-compose.yml)
@@ -109,7 +111,7 @@ The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_
 
 **API token:** it must belong to an ABS **admin** user. Prefer `TOKEN_FILE` with a secret over `TOKEN`, and point `DOMAIN` at ABS's internal address (e.g. `http://audiobookshelf:80` on a shared network) rather than a public hostname.
 
-**Library IDs:** open the library in the ABS web UI (`/library/<id>/...`) or call `GET /api/libraries`.
+**Library IDs:** open the library in the ABS web UI (`/library/<id>/...`) or call `GET /api/libraries`. Podcast libraries can't be converted; one in `LIBRARY_ID` is ignored with a warning.
 
 ## Environment variables
 

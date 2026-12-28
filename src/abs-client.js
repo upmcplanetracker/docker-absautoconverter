@@ -107,12 +107,12 @@ class AbsClient {
 
   /**
    * Libraries visible to the token's user.
-   * @returns {Promise<Array<{ id: string, name: string }>>}
+   * @returns {Promise<Array<{ id: string, name: string, isPodcast: boolean }>>}
    */
   async listLibraries() {
     const { data } = await this.http.get('/api/libraries');
     if (!isObject(data) || !Array.isArray(data.libraries)) throw new UnexpectedResponseError('GET /api/libraries');
-    return data.libraries.filter((l) => l && l.id).map((l) => ({ id: l.id, name: l.name || '' }));
+    return data.libraries.filter((l) => l && l.id).map((l) => ({ id: l.id, name: l.name || '', isPodcast: l.mediaType === 'podcast' }));
   }
 
   /**
@@ -244,10 +244,12 @@ class AbsClient {
    * @param {string} itemId
    * @param {number} bitrateKbps
    * @param {string | null} codec
+   * @param {{ mono?: boolean }} [options] `mono`: one channel instead of ABS's default, two
    */
-  async encodeM4b(itemId, bitrateKbps, codec) {
+  async encodeM4b(itemId, bitrateKbps, codec, { mono = false } = {}) {
     const params = { bitrate: `${bitrateKbps}k` };
     if (codec) params.codec = codec;
+    if (mono) params.channels = 1;
     await this.http.post(`/api/tools/item/${encodeURIComponent(itemId)}/encode-m4b`, null, { params });
   }
 

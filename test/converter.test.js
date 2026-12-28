@@ -48,9 +48,9 @@ function fakeClient({ multi = [], single = [], details = {}, tasks, others = [] 
       calls.scan.push(id);
       if (this.scanError) throw this.scanError;
     },
-    async encodeM4b(id, kbps, codec) {
+    async encodeM4b(id, kbps, codec, { mono } = {}) {
       if (this.encodeErrors.has(id)) throw this.encodeErrors.get(id);
-      calls.encode.push({ id, kbps, codec });
+      calls.encode.push({ id, kbps, codec, ...(mono ? { mono } : {}) });
     },
     async embedMetadata(id) { calls.embed.push(id); },
   };
@@ -1337,4 +1337,33 @@ test('NEW_BOOK_HOLD_MINUTES: an EXCLUDE_TAG added during the hold wins; 0 or no 
   const unknown = setup({ multi: [item('m')], details: { m: mp3s(2) } }, { newBookHoldMinutes: 30 }, null, fakeClock().now);
   await unknown.converter.runCycle();
   assert.deepEqual(unknown.client.calls.encode.map((c) => c.id), ['m']);
+});
+
+test('a book whose files are all mono stays mono', async () => {
+  const mono = (n) => { const book = mp3s(n); book.files.forEach((f) => { f.channels = 1; }); return book; };
+  const mixed = mono(3);
+  mixed.files[2].channels = 2;
+  const unknown = mono(2);
+  unknown.files[0].channels = null;
+  const { converter, client, logs } = setup({
+    multi: [item('mono'), item('mixed'), item('unknown')],
+    single: [item('one')],
+    details: { mono: mono(2), mixed, unknown, one: mono(1) },
+  }, { maxParallelConversions: 9, convertSingleFiles: true });
+  await converter.runCycle();
+  assert.deepEqual(client.calls.encode.map((c) => [c.id, c.mono]), [['mono', true], ['mixed', undefined], ['unknown', undefined], ['one', true]]);
+  assert.ok(logs.some((l) => l.includes('Book mono') && l.includes('-> m4b @ 64k mono)')), logs.join('\n'));
+  assert.ok(logs.some((l) => l.includes('Book mixed') && l.includes('-> m4b @ 64k)')));
+});
+
+test('a podcast library in LIBRARY_ID is named once and never scanned', async () => {
+  const { converter, client, logs } = setup({
+    multi: [item('a')], details: { a: mp3s(2) },
+  }, { libraryIds: ['pod', 'lib'], convertSingleFiles: true, pruneDeleted: true });
+  client.libraries = [{ id: 'pod', name: 'Shows', isPodcast: true }, { id: 'lib', name: 'Audiobooks', isPodcast: false }];
+  await converter.runCycle();
+  await converter.runCycle();
+  assert.equal(client.calls.list.filter((c) => c.libraryId === 'pod').length, 0);
+  assert.equal(client.calls.encode.length > 0, true);
+  assert.equal(logs.filter((l) => l.includes('holds podcasts')).length, 1);
 });
