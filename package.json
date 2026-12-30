@@ -1,6 +1,6 @@
 {
   "name": "abs-autoconverter",
-  "version": "2.0.0",
+  "version": "1.4.5",
   "description": "Automatically convert Audiobookshelf books to single-file m4b via the Audiobookshelf API",
   "private": true,
   "license": "MIT",
