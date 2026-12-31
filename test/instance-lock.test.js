@@ -32,11 +32,11 @@ test('a free lock is taken at once and removed by a clean stop', () => {
 
 test('a second instance is refused while the first keeps refreshing', () => {
   const state = statePath();
-  const first = make(state, undefined, 'pihole1').lock;
+  const first = make(state, undefined, 'server1').lock;
   first.acquire();
   let beats = 0;
   const { lock } = make(state, (ms) => { if (Math.floor(ms / REFRESH_MS) > beats) { beats++; first.refresh(); } });
-  assert.throws(() => lock.acquire(), (error) => error instanceof PersistError && /in use by another running instance \(host pihole1\)/.test(error.message));
+  assert.throws(() => lock.acquire(), (error) => error instanceof PersistError && /in use by another running instance \(host server1\)/.test(error.message));
   // Its exit must not remove the first one's lock
   lock.release();
   assert.equal(first.refresh(), true);
