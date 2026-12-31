@@ -1,14 +1,16 @@
 # Changes from the original repo
 
-**Last compared: 2026-12-28**
+**Last compared: 2026-12-30**
 
 | | Original | This fork |
 |---|---|---|
 | Repo | [cutzenfriend/docker-absautoconverter](https://github.com/cutzenfriend/docker-absautoconverter) | [upmcplanetracker/docker-absautoconverter](https://github.com/upmcplanetracker/docker-absautoconverter) |
-| Version compared | `main` at [`32883d2`](https://github.com/cutzenfriend/docker-absautoconverter/commit/32883d205f08de1a01334293d14af387a0413c21) (v1.11.0 plus its MIT license, 2026-12-12) | v1.4.5 |
+| Version compared | `main` at [`32883d2`](https://github.com/cutzenfriend/docker-absautoconverter/commit/32883d205f08de1a01334293d14af387a0413c21) (v1.11.0 plus its MIT license, 2026-12-12) | v1.5.0 |
 | License | MIT, since 2026-12-12 | MIT |
 
-The fork split off after the original's v1.9.0 ([`8758bac`](https://github.com/cutzenfriend/docker-absautoconverter/commit/8758bac415fb81088a85cc55c52e02314e4272d2), 2026-10-07) and doesn't merge from it any more. Version numbers are separate: the fork's v1.4.5 is not older than the original's v1.11.0.
+The fork split off after the original's v1.9.0 ([`8758bac`](https://github.com/cutzenfriend/docker-absautoconverter/commit/8758bac415fb81088a85cc55c52e02314e4272d2), 2026-10-07) and doesn't merge from it any more. Version numbers are separate: the fork's v1.5.0 is not older than the original's v1.11.0.
+
+Every Monday, [a workflow](../.github/workflows/upstream.yml) opens an issue here if the original has changed since. After comparing, update the table above and `COMPARED` in that file.
 
 ## In both
 
@@ -21,6 +23,7 @@ Since the split, the original has added its own versions of several things this 
 | Feature | Setting |
 |---|---|
 | **Length check**: a result that is shorter or longer than the source is reported, and the book is blocked instead of encoded again | always on |
+| **Chapter check**: a result with fewer chapters than the book had is reported | always on |
 | Won't start an encode that would overwrite another file | always on |
 | Leave new books alone for a while after they are added | `NEW_BOOK_HOLD_MINUTES` (default `30`) |
 | Leave books with a certain ABS tag alone | `EXCLUDE_TAG` |
@@ -28,6 +31,7 @@ Since the split, the original has added its own versions of several things this 
 | Start the next book as soon as one finishes | `BACKFILL_SLOTS` |
 | List what would be done without doing it | `DRY_RUN` |
 | Notifications through Apprise: finished batches, failures, ABS outages | `APPRISE_URL` |
+| Monthly report: books converted and space saved | `MONTHLY_REPORT`, `CONVERSION_LOG_PATH` |
 | Remember checked books across restarts | `SCAN_CACHE_PATH` |
 | Read the API token from a file or secret | `TOKEN_FILE` |
 | Log line when nothing has happened for a while | `LOG_HEARTBEAT_MINUTES` |

@@ -257,3 +257,10 @@
 - [x] `abs-client.js`, `media.js`, `converter.js`; 4 tests that fail on `main`
 - [x] CONFIGURATION.md, comparison with the original (unchanged since `32883d2`)
 - [x] Verify: lint, 263 tests
+
+## Monthly report and chapter check (v1.5.0)
+
+- [x] `src/monthly-report.js`; the conversion log also remembers which months were reported
+- [x] Chapters compared after every encode; reported, not blocked: the audio is complete
+- [x] `.github/workflows/upstream.yml`: an issue when the original changes
+- [x] Tests, CONFIGURATION.md, comparison with the original

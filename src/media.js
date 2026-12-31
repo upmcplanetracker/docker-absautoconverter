@@ -91,6 +91,19 @@ function isDamaged(before, files) {
 }
 
 /**
+ * Whether the encoded file has all of the book's chapters. ABS writes the
+ * chapters it has for the book into the m4b, so fewer in the file means that
+ * players other than ABS show the wrong ones, or none.
+ * @param {number | null | undefined} before chapters ABS had before the encode
+ * @param {Array<{ chapterCount?: number | null }>} files
+ * @returns {boolean | null} null when either number is unknown
+ */
+function hasAllChapters(before, files) {
+  if (!Number.isInteger(before) || files.length !== 1 || !Number.isInteger(files[0].chapterCount)) return null;
+  return files[0].chapterCount >= before;
+}
+
+/**
  * Whether the files are exactly the ones recorded before the work started.
  * @param {ReturnType<typeof summarizeAudioFiles>} before
  * @param {Array<object>} files
@@ -351,6 +364,7 @@ module.exports = {
   totalDurationSec,
   lengthMatches,
   isDamaged,
+  hasAllChapters,
   isUnchanged,
   isMono,
   formatBytes,

@@ -1367,3 +1367,56 @@ test('a podcast library in LIBRARY_ID is named once and never scanned', async ()
   assert.equal(client.calls.encode.length > 0, true);
   assert.equal(logs.filter((l) => l.includes('holds podcasts')).length, 1);
 });
+
+// ------------------------------------------------ chapters
+
+const withChapters = (details, book, file) => {
+  const copy = { ...details, chapterCount: book, files: details.files.map((f) => ({ ...f, chapterCount: file })) };
+  return copy;
+};
+
+async function encodeWithChapters(before, afterBook, afterFile) {
+  const logPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'abs-conv-')), 'conversions.log');
+  const context = setup({ multi: [item('a')], details: { a: withChapters(timedParts(), before, 0) } }, { conversionLogPath: logPath });
+  const notes = [];
+  context.converter.notify = (message, type) => notes.push([message, type]);
+  await context.converter.runCycle();
+  context.client.getItemDetails = async () => withChapters(mergedM4b(3600), afterBook, afterFile);
+  await context.converter.handleTaskFinished('a', { action: 'encode-m4b' });
+  return { ...context, notes, text: context.logs.join('\n'), entry: JSON.parse(fs.readFileSync(logPath, 'utf8').trim()) };
+}
+
+test('chapters missing from the new file are reported, but the book counts as converted', async () => {
+  const { notes, text, entry, failures } = await encodeWithChapters(24, 24, 0);
+  assert.match(text, /Conversion completed: Book a/);
+  assert.match(text, /WARNING: \[Audiobooks lib\] "Book a" was converted, but the new file has 0 chapter\(s\) instead of 24\. The audio is complete; Audiobookshelf itself still has them: "Embed Metadata"/);
+  assert.match(text, /All work finished: 1 converted.*, 0 failed, 1 converted with chapters missing/);
+  assert.equal(notes.length, 2);
+  assert.ok(notes.every(([, type]) => type === 'warning'));
+  assert.equal(entry.chaptersMatched, false);
+  assert.deepEqual(entry.chapters, { before: 24, after: 0 });
+  assert.equal(failures.entries.has('a'), false);
+});
+
+test('chapters gone from Audiobookshelf too: points to the originals', async () => {
+  const { text } = await encodeWithChapters(24, 1, 1);
+  assert.match(text, /has 1 chapter\(s\) instead of 24\. .*cache\/items\/a, until/);
+});
+
+test('all chapters there, more than before, or an unknown number: nothing to say', async () => {
+  for (const [before, after, matched] of [[24, 24, true], [0, 0, true], [1, 24, true], [null, 0, null], [24, null, null], [undefined, 3, null]]) {
+    const { text, entry } = await encodeWithChapters(before, after, after);
+    assert.doesNotMatch(text, /chapter/);
+    assert.match(text, /All work finished: 1 converted/);
+    assert.equal(entry.chaptersMatched, matched);
+  }
+});
+
+test('the number of chapters survives a restart', async () => {
+  const file = cacheFile();
+  const first = setup({ multi: [item('a')], details: { a: withChapters(timedParts(), 24, 0) } }, {}, { path: file, fingerprint: 'f' });
+  await first.converter.runCycle();
+  const second = setup({ details: { a: withChapters(mergedM4b(3600), 24, 0) } }, {}, { path: file, fingerprint: 'f' });
+  await second.converter.runCycle();
+  assert.match(second.logs.join('\n'), /0 chapter\(s\) instead of 24/);
+});

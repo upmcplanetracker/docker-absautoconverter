@@ -2,7 +2,7 @@
 # is quadlet/abs-autoconverter.container.
 services:
   abs-autoconverter:
-    # :latest is the newest release; pin a version (e.g. :1.4.5) to choose when you upgrade
+    # :latest is the newest release; pin a version (e.g. :1.5.0) to choose when you upgrade
     image: ghcr.io/upmcplanetracker/docker-absautoconverter:latest
     container_name: abs-autoconverter
     restart: unless-stopped
@@ -65,6 +65,7 @@ services:
       FAILURE_PERSIST_PATH: "/data/failures.json"
       SCAN_CACHE_PATH: "/data/scan-cache.json"
       CONVERSION_LOG_PATH: "/data/conversions.log"   # grows forever; see docs/CONFIGURATION.md "Housekeeping"
+      # MONTHLY_REPORT: "true"                   # once a month: how much space the conversions saved
       # CONVERT_SINGLE_FILES: "false"
       # CONVERT_NON_M4B: "false"
       # EMBED_METADATA: "false"

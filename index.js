@@ -7,6 +7,7 @@ const { FailureTracker } = require('./src/failures');
 const { ScanCache, scanFingerprint } = require('./src/scan-cache');
 const { ProgressFeed } = require('./src/progress-feed');
 const { CycleRetry } = require('./src/cycle-retry');
+const { MonthlyReport } = require('./src/monthly-report');
 const { OutageAlert, ALERT_AFTER_MS } = require('./src/outage-alert');
 const { InstanceLock, acquireLocks, REFRESH_MS } = require('./src/instance-lock');
 const { Converter } = require('./src/converter');
@@ -100,6 +101,12 @@ orExit(() => failures.load());
 const scanCache = new ScanCache({ path: config.scanCachePath, fingerprint: scanFingerprint(config), log, readOnly: config.dryRun });
 orExit(() => scanCache.load());
 const converter = new Converter({ config, client: new AbsClient(config), failures, scanCache, log, notify });
+const monthlyReport = new MonthlyReport({
+  path: config.monthlyReport && !config.dryRun ? config.conversionLogPath : null,
+  append: (entry) => converter.writeConversionLog(entry),
+  log,
+  notify,
+});
 
 // BACKFILL_SLOTS relies on the same feed's task_finished events
 const progressFeed = config.logProgress || config.backfillSlots
@@ -213,6 +220,7 @@ function runCycle(reason) {
   currentCycle = converter.runCycle(PARTIAL_CYCLES[reason])
     .then((batchDone) => {
       if (shuttingDown) return;
+      monthlyReport.run();
       scheduleHoldEnd();
       alert.update(converter.outage, converter.adminOk);
       if (converter.incomplete) {

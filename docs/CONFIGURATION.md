@@ -39,6 +39,22 @@ ABS moves the parts of a book to its cache and writes the new `.m4b` over the fi
 
 If ABS doesn't report a length for every file, a finished encode isn't checked. One that failed or was cut off is then judged by the number of files, and that block lifts when the metadata is edited.
 
+## Chapter check
+
+ABS writes the chapters it has for a book into the new `.m4b`. After an encode, the converter compares how many ABS finds in the file with how many the book had. If some are missing, a `WARNING` with both numbers is logged and sent as a notification, the conversion log entry has `"chaptersMatched": false`, and the batch summary counts it.
+
+The audio is complete, so the book still counts as converted and isn't encoded again. Usually ABS itself still has the chapters: open the book's tools in ABS and choose **Embed Metadata** to write them into the file. If not, the originals may still be in ABS's metadata folder under `cache/items/<item id>`.
+
+## Monthly report
+
+At the first scheduled check of each month, what was done the month before, in the log and as a [notification](#notifications):
+
+```
+December 2026: 14 converted (6.2 GB -> 3.1 GB, 3.1 GB (50%) smaller), 5 metadata embed(s). Since 2026-10-07: 212 converted, 88.1 GB saved
+```
+
+It is counted from the conversion log, so it needs `CONVERSION_LOG_PATH`, and "since" is the oldest entry there. A month in which nothing was converted gets no report. After the update that brings this feature, the first report covers last month. `MONTHLY_REPORT=false` turns it off.
+
 ## Files an encode would overwrite
 
 ABS puts the finished file at `<book folder>/<folder name>.m4b` (for a file in the library root: same name, `.m4b`) without checking whether that name is taken, and backs up only the files it encodes. A book is therefore not converted, with a `WARNING`, when that name belongs to a file you excluded in ABS, a file ABS can't use as audio, or another book in the library root. Rename or remove that file, then rescan the book in ABS.
@@ -66,7 +82,7 @@ A newly added book is left alone for `NEW_BOOK_HOLD_MINUTES` (default `30`, `0` 
 
 ## Notifications
 
-Needs an [Apprise API](https://github.com/caronc/apprise-api) server the container can reach. Sent: the "All work finished" summary, each book that reaches `MAX_CONVERSION_FAILURES`, each conversion or embed that fails the [length check](#length-check), and trouble reaching ABS:
+Needs an [Apprise API](https://github.com/caronc/apprise-api) server the container can reach. Sent: the "All work finished" summary, each book that reaches `MAX_CONVERSION_FAILURES`, each conversion or embed that fails the [length check](#length-check), each conversion that [lost chapters](#chapter-check), the [monthly report](#monthly-report), and trouble reaching ABS:
 
 - **API token refused** (401/403, also a non-admin user's token): at once.
 - **ABS unreachable:** after 5 minutes without an answer, so an update or reboot stays quiet. With the live feed on, a lost connection starts the clock; otherwise the first cycle that fails does.
@@ -90,7 +106,7 @@ By default, slots are filled only when a cycle runs: with 5 slots and 9 books to
 
 ## Running
 
-Image: `ghcr.io/upmcplanetracker/docker-absautoconverter` (`linux/amd64`, `linux/arm64`). `latest` is the newest release; pin a version tag (e.g. `:1.4.5`) to control upgrades.
+Image: `ghcr.io/upmcplanetracker/docker-absautoconverter` (`linux/amd64`, `linux/arm64`). `latest` is the newest release; pin a version tag (e.g. `:1.5.0`) to control upgrades.
 
 - **Rootless Podman Quadlet:** [`quadlet/abs-autoconverter.container`](../quadlet/abs-autoconverter.container) (Podman 5.0+; install steps at the top of the file)
 - **Docker Compose:** [`docker-compose.yml`](../docker-compose.yml)
@@ -103,7 +119,7 @@ The two examples are the same container, setting for setting: read-only root wit
 |---|---|---|
 | `failures.json` (`FAILURE_PERSIST_PATH`) | Failed attempts per book, and books blocked by the [length check](#length-check) | Blocked books are retried, damaged ones included |
 | `scan-cache.json` (`SCAN_CACHE_PATH`) | Books found to need nothing, books this converter encoded, encodes/embeds in flight | Every book is rechecked, in-flight work isn't judged, and a book ABS reports at a stale bitrate can be re-encoded |
-| `conversions.log` (`CONVERSION_LOG_PATH`) | JSON line per completed encode/embed | History only |
+| `conversions.log` (`CONVERSION_LOG_PATH`) | JSON line per completed encode/embed, and per monthly report sent | History, and the monthly report's totals |
 
 The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_FILE` can't be written or is a directory, or if a state file exists but can't be read, instead of running without its saved state. Both examples restart it, so the error repeats in the log every 30 s or so until it's fixed.
 
@@ -134,6 +150,7 @@ The container **exits at startup** (code 1) if a configured `*_PATH` or `HEALTH_
 | `FAILURE_PERSIST_PATH` | — | Keep failure counts across restarts, e.g. `/data/failures.json` |
 | `SCAN_CACHE_PATH` | — | Remember checked books, encoded books and in-flight encodes/embeds across restarts, e.g. `/data/scan-cache.json`. Strongly recommended |
 | `CONVERSION_LOG_PATH` | — | JSON-lines log of completed work, e.g. `/data/conversions.log` |
+| `MONTHLY_REPORT` | `true` | Once a month, what was converted and how much space it saved. Needs `CONVERSION_LOG_PATH`. See [Monthly report](#monthly-report) |
 | `CONVERT_SINGLE_FILES` | `false` | Re-encode single-file books more than 10% above the target bitrate. Turned off with a warning under `CODEC=copy`, or `BITRATE=source` without `BITRATE_CAP` (no target to compare with) |
 | `CONVERT_NON_M4B` | `false` | Convert single-file books that aren't `.m4b` |
 | `EMBED_METADATA` | `false` | Embed ABS metadata into single-file books whose tags differ |
@@ -183,7 +200,7 @@ WARNING: [Audiobooks ed02e785] Conversion of "Dracula" has the wrong length: 15h
 
 ## Housekeeping
 
-`CONVERSION_LOG_PATH` grows forever (~1 KB per entry); truncate or delete it any time, or rotate it with `logrotate` and `copytruncate`. Container logs: Compose rotates them (`max-size`/`max-file`), Podman's journal rotates itself. Deleting `scan-cache.json` makes every book get rechecked and forgets in-flight work. A release that changes what the cache records rechecks every book once after the upgrade (the log says so); records of encoded books and in-flight work are kept. Each state file has a `.bak`, the save before the last: if the file can't be parsed at startup (say, a typo while editing `failures.json`), the `.bak` is used instead and the log says so. `*.corrupt-<timestamp>` (unparseable) and `*.unsupported-<timestamp>` (scan cache from another release, e.g. after a downgrade) files are state files moved aside at startup and can be deleted, as can a `*.tmp` left by a save that failed (e.g. a full disk; the previous file is kept intact).
+`CONVERSION_LOG_PATH` grows forever (~1 KB per entry); truncate or delete it any time (the [monthly report](#monthly-report) then counts from there), or rotate it with `logrotate` and `copytruncate`. Container logs: Compose rotates them (`max-size`/`max-file`), Podman's journal rotates itself. Deleting `scan-cache.json` makes every book get rechecked and forgets in-flight work. A release that changes what the cache records rechecks every book once after the upgrade (the log says so); records of encoded books and in-flight work are kept. Each state file has a `.bak`, the save before the last: if the file can't be parsed at startup (say, a typo while editing `failures.json`), the `.bak` is used instead and the log says so. `*.corrupt-<timestamp>` (unparseable) and `*.unsupported-<timestamp>` (scan cache from another release, e.g. after a downgrade) files are state files moved aside at startup and can be deleted, as can a `*.tmp` left by a save that failed (e.g. a full disk; the previous file is kept intact).
 
 ## Development
 

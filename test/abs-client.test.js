@@ -151,8 +151,10 @@ test('listItems returns lower-cased tags; getItemDetails returns each file lengt
   const { items } = await new AbsClient({}, list.http).listItems('lib', 'single', 0);
   assert.deepEqual(items.map((i) => i.tags), [['no-convert', 'x'], []]);
 
-  const details = recordingHttp({ media: { audioFiles: [{ duration: 3600.5, metadata: {} }, { duration: 0, metadata: {} }] } });
-  const { files } = await new AbsClient({}, details.http).getItemDetails('a');
+  const details = recordingHttp({ media: { chapters: [{}, {}], audioFiles: [{ duration: 3600.5, metadata: {}, chapters: [{}] }, { duration: 0, metadata: {} }] } });
+  const { files, chapterCount } = await new AbsClient({}, details.http).getItemDetails('a');
+  assert.equal(chapterCount, 2);
+  assert.deepEqual(files.map((f) => f.chapterCount), [1, null]);
   assert.deepEqual(files.map((f) => f.durationSec), [3600.5, null]);
 });
 
