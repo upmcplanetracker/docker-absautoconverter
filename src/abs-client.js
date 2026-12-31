@@ -206,6 +206,9 @@ class AbsClient {
    * when the book already has such a file that isn't part of the encode
    * (excluded in ABS, or not usable as audio), else null: ABS backs up only
    * the files it encodes and replaces this one without a trace.
+   *
+   * `chapterCount` is how many chapters ABS has for the book; that of a file,
+   * how many ABS found in it.
    * @param {string} itemId
    */
   async getItemDetails(itemId) {
@@ -221,6 +224,7 @@ class AbsClient {
       targetPath,
       overwrites: targetPath && present && !included.has(targetPath) ? targetPath : null,
       updatedAt: data.updatedAt || null,
+      chapterCount: Array.isArray(data.media.chapters) ? data.media.chapters.length : null,
       metadata: isObject(data.media.metadata) ? data.media.metadata : {},
       files: data.media.audioFiles.filter((f) => isObject(f) && !f.exclude).map((f) => ({
         path: (f.metadata && String(f.metadata.path || f.metadata.filename || '')) || null,
@@ -229,6 +233,7 @@ class AbsClient {
         sizeBytes: (f.metadata && f.metadata.size > 0) ? f.metadata.size : null,
         durationSec: f.duration > 0 ? f.duration : null,
         channels: f.channels || null,
+        chapterCount: Array.isArray(f.chapters) ? f.chapters.length : null,
         metaTags: isObject(f.metaTags) ? f.metaTags : {},
       })),
     };

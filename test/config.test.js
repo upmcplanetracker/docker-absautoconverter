@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { loadConfig, ConfigError } = require('../src/config');
+const { loadConfig, describeConfig, ConfigError } = require('../src/config');
 
 const base = { DOMAIN: 'https://abs.example.com/', LIBRARY_ID: 'lib1, lib2,', TOKEN: 'secret' };
 
@@ -187,6 +187,13 @@ test('NEW_BOOK_HOLD_MINUTES: default 30, 0 (off) to 10080', () => {
   for (const bad of ['10081', '-1', 'soon']) {
     assert.throws(() => loadConfig({ ...base, NEW_BOOK_HOLD_MINUTES: bad }), /NEW_BOOK_HOLD_MINUTES must be an integer between 0 and 10080/);
   }
+});
+
+test('MONTHLY_REPORT is on by default and says when it lacks its log', () => {
+  const { config } = loadConfig(base);
+  assert.strictEqual(config.monthlyReport, true);
+  assert.ok(describeConfig(config).includes('MONTHLY_REPORT: enabled (but it needs CONVERSION_LOG_PATH)'));
+  assert.strictEqual(loadConfig({ ...base, MONTHLY_REPORT: 'off' }).config.monthlyReport, false);
 });
 
 test('LOG_HEARTBEAT_MINUTES: default 60, 0 = off, non-integers are config errors', () => {

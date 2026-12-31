@@ -494,10 +494,11 @@ class Converter {
     parts.push(`${b.failed} failed`);
     if (b.interrupted > 0) parts.push(`${b.interrupted} cut off by a restart`);
     if (b.wrongLength > 0) parts.push(`${b.wrongLength} with the wrong length`);
+    if (b.lostChapters > 0) parts.push(`${b.lostChapters} converted with chapters missing`);
     if (b.unknown > 0) parts.push(`${b.unknown} with unknown outcome`);
     const summary = `All work finished: ${parts.join(', ')}`;
     this.log(summary);
-    this.notify(summary, b.failed + b.interrupted + b.unknown + b.wrongLength > 0 ? 'warning' : 'success');
+    this.notify(summary, b.failed + b.interrupted + b.unknown + b.wrongLength + b.lostChapters > 0 ? 'warning' : 'success');
     this.batch = emptyBatch();
     return true;
   }
@@ -819,6 +820,8 @@ class Converter {
       if (bitrateMatched === false) {
         this.logFor(pending.libraryId)(`WARNING: "${pending.title}" was encoded at ${after.bitrate} but ${pending.requestedKbps}k was requested`);
       }
+      const chaptersMatched = media.hasAllChapters(pending.chaptersBefore, files);
+      if (chaptersMatched === false) this.reportLostChapters(itemId, pending, details);
       // The converted file is a new state; let the single-file scan look again
       this.scanCache.delete(SINGLE_FILE, itemId);
       this.failures.clear(itemId);
@@ -831,6 +834,8 @@ class Converter {
         requestedBitrate: `${pending.requestedKbps}k`,
         bitrateMatched,
         lengthMatched,
+        chaptersMatched,
+        ...(pending.chaptersBefore == null ? {} : { chapters: { before: pending.chaptersBefore, after: files[0].chapterCount } }),
         before,
         after,
       });
@@ -850,6 +855,25 @@ class Converter {
       }
       this.recordOutcome(itemId, 'failed');
     }
+  }
+
+  /**
+   * A finished encode has fewer chapters than the book had. The audio is
+   * complete, so nothing is blocked or repeated; the message says how to get
+   * them back. Logged, notified and counted in the batch summary.
+   * @param {string} itemId
+   * @param {object} pending
+   * @param {{ chapterCount: number | null, files: Array<{ chapterCount: number | null }> }} details the item now
+   */
+  reportLostChapters(itemId, pending, details) {
+    const [{ chapterCount }] = details.files;
+    const help = details.chapterCount >= pending.chaptersBefore
+      ? 'Audiobookshelf itself still has them: "Embed Metadata" in the book\'s tools writes them into the file'
+      : `the original files may still be in Audiobookshelf's metadata folder, cache/items/${itemId}, until that cache is purged`;
+    const message = `[${this.libraryLabel(pending.libraryId)}] "${pending.title}" was converted, but the new file has ${chapterCount} chapter(s) instead of ${pending.chaptersBefore}. The audio is complete; ${help}`;
+    this.log(`WARNING: ${message}`);
+    this.notify(message, 'warning');
+    this.batch.lostChapters++;
   }
 
   /**
@@ -1015,7 +1039,7 @@ class Converter {
    * @returns {Promise<boolean>} whether the encode was (or may have been)
    *   started; either way it uses a slot
    */
-  async startEncode(libraryId, item, kbps, files, singleFile) {
+  async startEncode(libraryId, item, kbps, { files, chapterCount }, singleFile) {
     if (this.config.dryRun) return true;
     const entry = {
       libraryId,
@@ -1025,6 +1049,7 @@ class Converter {
       requestedKbps: kbps,
       codec: this.config.codec,
       before: media.summarizeAudioFiles(files),
+      chaptersBefore: chapterCount,
       singleFile,
       uncertain: true,
     };
@@ -1322,7 +1347,7 @@ class Converter {
           const kbps = media.multiFileBitrate(this.config, sourceKbps);
           const totalSize = media.describeTotalSize(files) || 'size unknown';
           log(`${this.startVerb('Starting')} conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${files.length} files, ${totalSize}, source ${sourceKbps ? sourceKbps + 'k' : 'unknown'} -> ${this.describeTarget(kbps, files)})`);
-          if (await this.startEncode(libraryId, item, kbps, files, false)) {
+          if (await this.startEncode(libraryId, item, kbps, details, false)) {
             slots--;
             started++;
           }
@@ -1414,7 +1439,7 @@ class Converter {
             const kbps = media.singleFileBitrate(config, file.bitrateKbps);
             const totalSize = media.describeTotalSize(files) || 'size unknown';
             log(`${this.startVerb('Starting')} single-file conversion${this.failures.attemptLabel(item.id)}: ${item.title} (${codec} @ ${sourceText}, ${totalSize} -> ${this.describeTarget(kbps, files)})`);
-            if (await this.startEncode(libraryId, item, kbps, files, true)) {
+            if (await this.startEncode(libraryId, item, kbps, details, true)) {
               slots--;
               started++;
             }
@@ -1534,7 +1559,7 @@ function endsWithoutNewline(path) {
 
 /** Fresh per-batch outcome tally; sizesComplete turns false if any conversion lacked sizes */
 function emptyBatch() {
-  return { converted: 0, embedded: 0, failed: 0, interrupted: 0, unknown: 0, wrongLength: 0, beforeBytes: 0, afterBytes: 0, sizesComplete: true };
+  return { converted: 0, embedded: 0, failed: 0, interrupted: 0, unknown: 0, wrongLength: 0, lostChapters: 0, beforeBytes: 0, afterBytes: 0, sizesComplete: true };
 }
 
 /**

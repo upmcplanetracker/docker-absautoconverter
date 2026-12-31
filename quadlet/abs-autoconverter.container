@@ -19,7 +19,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Container]
-# :latest is the newest release; pin a version (e.g. :1.4.5) to choose when you upgrade
+# :latest is the newest release; pin a version (e.g. :1.5.0) to choose when you upgrade
 Image=ghcr.io/upmcplanetracker/docker-absautoconverter:latest
 ContainerName=abs-autoconverter
 # `podman auto-update` pulls new images (enable podman-auto-update.timer --user)
@@ -85,6 +85,8 @@ Environment=FAILURE_PERSIST_PATH=/data/failures.json
 Environment=SCAN_CACHE_PATH=/data/scan-cache.json
 # Grows forever; see docs/CONFIGURATION.md "Housekeeping"
 Environment=CONVERSION_LOG_PATH=/data/conversions.log
+# Once a month: how much space the conversions saved (log and Apprise)
+# Environment=MONTHLY_REPORT=true
 # Environment=CONVERT_SINGLE_FILES=false
 # Environment=CONVERT_NON_M4B=false
 # Environment=EMBED_METADATA=false
