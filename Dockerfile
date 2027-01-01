@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
-FROM node:26-alpine
+# Pinned to a digest, so a build only uses a base image that was in a pull request. Dependabot keeps it current.
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 
 LABEL org.opencontainers.image.title="abs-autoconverter" \
       org.opencontainers.image.description="Automatically convert Audiobookshelf books to single-file m4b" \
