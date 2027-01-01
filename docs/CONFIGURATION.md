@@ -106,7 +106,7 @@ By default, slots are filled only when a cycle runs: with 5 slots and 9 books to
 
 ## Running
 
-Image: `ghcr.io/upmcplanetracker/docker-absautoconverter` (`linux/amd64`, `linux/arm64`). `latest` is the newest release; pin a version tag (e.g. `:1.5.2`) to control upgrades.
+Image: `ghcr.io/upmcplanetracker/docker-absautoconverter` (`linux/amd64`, `linux/arm64`). `latest` is the newest release; pin a version tag (e.g. `:1.5.3`) to control upgrades.
 
 - **Rootless Podman Quadlet:** [`quadlet/abs-autoconverter.container`](../quadlet/abs-autoconverter.container) (Podman 5.0+; install steps at the top of the file)
 - **Docker Compose:** [`docker-compose.yml`](../docker-compose.yml)

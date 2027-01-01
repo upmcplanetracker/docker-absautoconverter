@@ -264,3 +264,7 @@
 - [x] Chapters compared after every encode; reported, not blocked: the audio is complete
 - [x] `.github/workflows/upstream.yml`: an issue when the original changes
 - [x] Tests, CONFIGURATION.md, comparison with the original
+
+## Pinned base image (v1.5.3)
+
+- [x] Base image pinned to a digest; Dependabot waits a week before it proposes a new version
